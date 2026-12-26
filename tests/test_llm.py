@@ -378,17 +378,17 @@ async def test_failover_client_does_not_swallow_programming_errors() -> None:
     assert backup.calls == 0
 
 
-def test_circuit_breaker_opens_and_recovers() -> None:
+async def test_circuit_breaker_opens_and_recovers() -> None:
     """Repeated provider failures shed work, then permit a recovery probe."""
     breaker = CircuitBreaker(failure_threshold=2, recovery_seconds=5.0)
-    breaker.record_failure()
-    assert breaker.allow_request()
-    breaker.record_failure()
+    await breaker.record_failure_async()
+    assert await breaker.allow_request_async()
+    await breaker.record_failure_async()
     assert breaker.is_open
-    assert not breaker.allow_request()
+    assert not await breaker.allow_request_async()
     breaker.opened_at = time.monotonic() - 6.0
-    assert breaker.allow_request()
-    breaker.record_success()
+    assert await breaker.allow_request_async()
+    await breaker.record_success_async()
     assert not breaker.is_open
     assert breaker.failure_count == 0
 
@@ -746,7 +746,7 @@ async def test_litellm_complete_sheds_calls_when_circuit_is_open(
     patched_litellm: dict[str, Any],
 ) -> None:
     breaker = CircuitBreaker(failure_threshold=1, recovery_seconds=60.0)
-    breaker.record_failure()
+    await breaker.record_failure_async()
     client = LiteLLMClient(model="gpt-4o-mini", circuit_breaker=breaker)
     with pytest.raises(CircuitOpenError):
         await client.complete(system="s", user="u")
