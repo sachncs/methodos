@@ -1,0 +1,148 @@
+"""Tests for `methodos.storage.backends`."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from methodos.migrations import Migration, MigrationRunner
+from methodos.storage.backends import (
+    ASYNCPG,
+    SQLITE_VEC,
+    OptionalDependency,
+    PostgresPool,
+    SqliteDatabase,
+)
+
+
+class TestOptionalDependency:
+    def test_available_and_load(self) -> None:
+        json_dependency = OptionalDependency(module="json", extra="none", purpose="JSON")
+        assert json_dependency.available() is True
+        assert json_dependency.load().__name__ == "json"
+
+    def test_missing_module_explains_extra(self) -> None:
+        missing = OptionalDependency(
+            module="methodos_missing_module", extra="vec", purpose="vector search"
+        )
+        assert missing.available() is False
+        with pytest.raises(RuntimeError, match=r"install methodos\[vec\] to enable vector search"):
+            missing.load()
+
+    def test_known_dependencies(self) -> None:
+        assert (ASYNCPG.module, ASYNCPG.extra) == ("asyncpg", "postgres")
+        assert (SQLITE_VEC.module, SQLITE_VEC.extra) == ("sqlite_vec", "vec")
+
+
+class TestSqliteDatabase:
+    def test_creates_parent_and_applies_pragmas(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "nested" / "x.db", pragmas=("foreign_keys = ON",))
+        assert database.path.parent.is_dir()
+        with database.connect() as connection:
+            assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert isinstance(connection.execute("SELECT 1 AS one").fetchone(), sqlite3.Row)
+
+    def test_apply_schema_adds_missing_columns_once(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        database.apply_schema(["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"])
+        columns = {"items": {"label": "TEXT", "count": "INTEGER NOT NULL DEFAULT 0"}}
+        database.apply_schema(
+            ["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"], added_columns=columns
+        )
+        database.apply_schema(
+            ["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"], added_columns=columns
+        )
+        with database.connect() as connection:
+            assert SqliteDatabase.column_names(connection, "items") == {"id", "label", "count"}
+
+    def test_apply_schema_runs_migrations(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        runner = MigrationRunner(
+            (Migration(version=1, statements=("CREATE TABLE notes (body TEXT)",)),)
+        )
+        statements = SqliteDatabase.statements(
+            "CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL);"
+        )
+        database.apply_schema(statements, migrations=runner)
+        database.apply_schema(statements, migrations=runner)
+        with database.connect() as connection:
+            assert connection.execute("SELECT version FROM schema_meta").fetchone()[0] == 1
+            assert SqliteDatabase.column_names(connection, "notes") == {"body"}
+
+    def test_statements_split_script(self) -> None:
+        assert SqliteDatabase.statements(" A ;\n; B;") == ("A", "B")
+
+    def test_extension_is_loaded(self, tmp_path: Path) -> None:
+        if not SQLITE_VEC.available():
+            pytest.skip("sqlite-vec is not installed")
+        database = SqliteDatabase(tmp_path / "x.db", extension=SQLITE_VEC)
+        with database.connect() as connection:
+            assert connection.execute("SELECT vec_version()").fetchone()[0]
+
+
+class TestPostgresPool:
+    @pytest.mark.parametrize(
+        ("dsn", "min_size", "max_size", "message"),
+        [
+            (" ", 1, 1, "dsn"),
+            ("postgresql://x", 0, 1, "pool sizes"),
+            ("postgresql://x", 3, 2, "pool sizes"),
+        ],
+    )
+    def test_validates_settings(self, dsn: str, min_size: int, max_size: int, message: str) -> None:
+        with pytest.raises(ValueError, match=message):
+            PostgresPool(dsn=dsn, min_size=min_size, max_size=max_size)
+
+    async def test_close_without_open_is_noop(self) -> None:
+        pool = PostgresPool(dsn="postgresql://unused")
+        await pool.close()
+        assert pool.pool is None
+
+    @pytest.mark.postgres
+    async def test_open_applies_schema_and_migrations_once(self) -> None:
+        dsn = os.environ.get("METHODOS_POSTGRES_TEST_DSN")
+        if not dsn:
+            pytest.skip("requires METHODOS_POSTGRES_TEST_DSN")
+        runner = MigrationRunner(
+            (
+                Migration(
+                    version=1,
+                    statements=("CREATE TABLE IF NOT EXISTS pytest_backends_notes (body TEXT)",),
+                ),
+            )
+        )
+        pool = PostgresPool(
+            dsn=dsn,
+            statements=(
+                "DROP TABLE IF EXISTS pytest_backends_meta",
+                "DROP TABLE IF EXISTS pytest_backends_notes",
+                "CREATE TABLE pytest_backends_meta (version INTEGER NOT NULL)",
+            ),
+            migrations=runner,
+            metadata_table="pytest_backends_meta",
+        )
+        try:
+            opened = await pool.open()
+            assert await pool.open() is opened
+            async with opened.acquire() as connection:
+                assert await connection.fetchval("SELECT version FROM pytest_backends_meta") == 1
+                await connection.execute("DROP TABLE pytest_backends_meta")
+                await connection.execute("DROP TABLE pytest_backends_notes")
+        finally:
+            await pool.close()
+        assert pool.pool is None
+
+    @pytest.mark.postgres
+    async def test_failed_setup_closes_pool(self) -> None:
+        dsn = os.environ.get("METHODOS_POSTGRES_TEST_DSN")
+        if not dsn:
+            pytest.skip("requires METHODOS_POSTGRES_TEST_DSN")
+        pool = PostgresPool(dsn=dsn, statements=("SELECT * FROM pytest_no_such_table",))
+        with pytest.raises(Exception, match="pytest_no_such_table"):
+            await pool.open()
+        assert pool.pool is None

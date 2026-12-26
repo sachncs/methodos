@@ -21,7 +21,6 @@ import asyncio
 import email.utils
 import logging
 import math
-import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -32,6 +31,8 @@ import litellm
 from opentelemetry import trace
 from prometheus_client import Counter
 from pydantic import BaseModel
+
+from methodos.storage.backends import PostgresPool, SqliteDatabase
 
 logger = logging.getLogger(__name__)
 llm_tracer = trace.get_tracer("methodos.llm")
@@ -286,30 +287,20 @@ class SQLiteTokenBudget(TokenBudget):
         if not key:
             raise ValueError("key must not be empty")
         self.database_path = Path(database_path)
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = SqliteDatabase(self.database_path)
         self.key = key
-        self._ensure_schema()
+        self.ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        """Open a contention-safe SQLite connection."""
-        connection = sqlite3.connect(self.database_path, isolation_level=None)
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
-
-    def _ensure_schema(self) -> None:
+    def ensure_schema(self) -> None:
         """Create the durable budget table if needed."""
-        with self._connect() as connection:
-            connection.execute(
+        self.database.apply_schema(
+            (
                 "CREATE TABLE IF NOT EXISTS token_budgets ("
                 "key TEXT PRIMARY KEY, consumed_tokens INTEGER NOT NULL, "
-                "consumed_cost_usd REAL NOT NULL DEFAULT 0)"
-            )
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(token_budgets)")}
-            if "consumed_cost_usd" not in columns:
-                connection.execute(
-                    "ALTER TABLE token_budgets ADD COLUMN consumed_cost_usd REAL NOT NULL DEFAULT 0"
-                )
+                "consumed_cost_usd REAL NOT NULL DEFAULT 0)",
+            ),
+            added_columns={"token_budgets": {"consumed_cost_usd": "REAL NOT NULL DEFAULT 0"}},
+        )
 
     def reserve(self, *, system: str, user: str, output_tokens: int) -> int:
         """Atomically reserve tokens or raise `BudgetExceededError`."""
@@ -321,7 +312,7 @@ class SQLiteTokenBudget(TokenBudget):
         if output_tokens <= 0:
             raise ValueError("output_tokens must be positive")
         requested = input_tokens + output_tokens
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 row = connection.execute(
@@ -371,17 +362,6 @@ class SQLiteTokenBudget(TokenBudget):
         )
 
 
-def _load_asyncpg() -> Any:
-    """Load asyncpg only when the Postgres budget is selected."""
-    try:
-        import asyncpg
-    except ImportError as exc:
-        raise RuntimeError(
-            "asyncpg is not installed; install methodos[postgres] to enable Postgres budgets"
-        ) from exc
-    return asyncpg
-
-
 class PostgresTokenBudget:
     """Postgres-backed token budget for horizontally scaled workers."""
 
@@ -397,57 +377,34 @@ class PostgresTokenBudget:
         max_size: int = 10,
     ) -> None:
         """Configure a lazy pooled budget store."""
-        if not dsn.strip():
-            raise ValueError("dsn must not be empty")
         if not key:
             raise ValueError("key must not be empty")
         if max_total_tokens <= 0:
             raise ValueError("max_total_tokens must be positive")
         if max_input_tokens <= 0:
             raise ValueError("max_input_tokens must be positive")
-        if min_size < 1 or max_size < min_size:
-            raise ValueError("pool sizes must satisfy 1 <= min_size <= max_size")
-        self.dsn = dsn
+        self.postgres = PostgresPool(
+            dsn=dsn,
+            min_size=min_size,
+            max_size=max_size,
+            statements=(
+                "CREATE TABLE IF NOT EXISTS methodos_token_budgets ("
+                "key TEXT PRIMARY KEY, consumed_tokens BIGINT NOT NULL, "
+                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0)",
+                "ALTER TABLE methodos_token_budgets ADD COLUMN IF NOT EXISTS "
+                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
+            ),
+        )
         self.key = key
         self.max_total_tokens = max_total_tokens
         self.max_input_tokens = max_input_tokens
-        self.min_size = min_size
-        self.max_size = max_size
         self.consumed_tokens = 0
         self.pricing = pricing
         self.consumed_cost_usd = 0.0
-        self._pool: Any | None = None
-
-    async def _get_pool(self) -> Any:
-        """Open the pool and initialize the budget table once."""
-        if self._pool is None:
-            asyncpg = _load_asyncpg()
-            self._pool = await asyncpg.create_pool(
-                dsn=self.dsn,
-                min_size=self.min_size,
-                max_size=self.max_size,
-            )
-            try:
-                async with self._pool.acquire() as connection:
-                    await connection.execute(
-                        "CREATE TABLE IF NOT EXISTS methodos_token_budgets ("
-                        "key TEXT PRIMARY KEY, consumed_tokens BIGINT NOT NULL, "
-                        "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0)"
-                    )
-                    await connection.execute(
-                        "ALTER TABLE methodos_token_budgets ADD COLUMN IF NOT EXISTS "
-                        "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0"
-                    )
-            except Exception:
-                await self.close()
-                raise
-        return self._pool
 
     async def close(self) -> None:
         """Close the optional connection pool."""
-        if self._pool is not None:
-            await self._pool.close()
-            self._pool = None
+        await self.postgres.close()
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
         """Atomically reserve a Postgres-backed token budget."""
@@ -469,7 +426,7 @@ class PostgresTokenBudget:
             raise BudgetExceededError(
                 "LLM cumulative token budget exceeded for Postgres-backed budget"
             )
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             row = await connection.fetchrow(
                 "INSERT INTO methodos_token_budgets (key, consumed_tokens, consumed_cost_usd) "
@@ -627,34 +584,28 @@ class SQLiteCircuitBreaker:
         if recovery_seconds <= 0:
             raise ValueError("recovery_seconds must be positive")
         self.database_path = Path(database_path)
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = SqliteDatabase(self.database_path)
         self.key = key
         self.failure_threshold = failure_threshold
         self.recovery_seconds = recovery_seconds
-        self._ensure_schema()
+        self.ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        """Open a contention-safe SQLite connection."""
-        connection = sqlite3.connect(self.database_path, isolation_level=None)
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
-
-    def _ensure_schema(self) -> None:
+    def ensure_schema(self) -> None:
         """Create the durable breaker table if needed."""
-        with self._connect() as connection:
-            connection.execute(
+        self.database.apply_schema(
+            (
                 "CREATE TABLE IF NOT EXISTS circuit_breakers ("
                 "key TEXT PRIMARY KEY, failure_count INTEGER NOT NULL, "
-                "opened_at REAL, probe_until REAL)"
+                "opened_at REAL, probe_until REAL)",
             )
+        )
 
     async def allow_request_async(self) -> bool:
         """Atomically allow one request or half-open recovery probe."""
 
         def allow() -> bool:
             now = time.time()
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     row = connection.execute(
@@ -698,7 +649,7 @@ class SQLiteCircuitBreaker:
 
         def fail() -> None:
             now = time.time()
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     row = connection.execute(
@@ -725,7 +676,7 @@ class SQLiteCircuitBreaker:
         self, failure_count: int, opened_at: float | None, probe_until: float | None
     ) -> None:
         """Persist a reset state for the success path."""
-        with self._connect() as connection:
+        with self.database.connect() as connection:
             connection.execute(
                 "INSERT INTO circuit_breakers (key, failure_count, opened_at, probe_until) "
                 "VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
@@ -749,54 +700,33 @@ class PostgresCircuitBreaker:
         max_size: int = 10,
     ) -> None:
         """Configure a lazy pooled breaker."""
-        if not dsn.strip():
-            raise ValueError("dsn must not be empty")
         if not key:
             raise ValueError("key must not be empty")
         if failure_threshold <= 0:
             raise ValueError("failure_threshold must be positive")
         if recovery_seconds <= 0:
             raise ValueError("recovery_seconds must be positive")
-        if min_size < 1 or max_size < min_size:
-            raise ValueError("pool sizes must satisfy 1 <= min_size <= max_size")
-        self.dsn = dsn
+        self.postgres = PostgresPool(
+            dsn=dsn,
+            min_size=min_size,
+            max_size=max_size,
+            statements=(
+                "CREATE TABLE IF NOT EXISTS methodos_circuit_breakers ("
+                "key TEXT PRIMARY KEY, failure_count INTEGER NOT NULL, "
+                "opened_at DOUBLE PRECISION, probe_until DOUBLE PRECISION)",
+            ),
+        )
         self.key = key
         self.failure_threshold = failure_threshold
         self.recovery_seconds = recovery_seconds
-        self.min_size = min_size
-        self.max_size = max_size
-        self._pool: Any | None = None
-
-    async def _get_pool(self) -> Any:
-        """Open the pool and initialize the breaker table once."""
-        if self._pool is None:
-            asyncpg = _load_asyncpg()
-            self._pool = await asyncpg.create_pool(
-                dsn=self.dsn,
-                min_size=self.min_size,
-                max_size=self.max_size,
-            )
-            try:
-                async with self._pool.acquire() as connection:
-                    await connection.execute(
-                        "CREATE TABLE IF NOT EXISTS methodos_circuit_breakers ("
-                        "key TEXT PRIMARY KEY, failure_count INTEGER NOT NULL, "
-                        "opened_at DOUBLE PRECISION, probe_until DOUBLE PRECISION)"
-                    )
-            except Exception:
-                await self.close()
-                raise
-        return self._pool
 
     async def close(self) -> None:
         """Close the optional connection pool."""
-        if self._pool is not None:
-            await self._pool.close()
-            self._pool = None
+        await self.postgres.close()
 
     async def allow_request_async(self) -> bool:
         """Atomically allow a request or one half-open probe."""
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         now = time.time()
         async with pool.acquire() as connection, connection.transaction():
             row = await connection.fetchrow(
@@ -826,7 +756,7 @@ class PostgresCircuitBreaker:
 
     async def record_success_async(self) -> None:
         """Close and reset the durable circuit."""
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             await connection.execute(
                 "INSERT INTO methodos_circuit_breakers (key, failure_count, opened_at, probe_until) "
@@ -837,7 +767,7 @@ class PostgresCircuitBreaker:
 
     async def record_failure_async(self) -> None:
         """Increment failures and open at the configured threshold."""
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         now = time.time()
         async with pool.acquire() as connection, connection.transaction():
             row = await connection.fetchrow(

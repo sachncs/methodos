@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from methodos.storage.backends import PostgresPool, SqliteDatabase
+
 JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
 logger = logging.getLogger(__name__)
 
@@ -147,21 +149,13 @@ class SQLiteEvolutionJobStore:
     def __init__(self, database_path: Path) -> None:
         """Open or create the job database at `database_path`."""
         self.database_path = Path(database_path)
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        self._ensure_schema()
+        self.database = SqliteDatabase(self.database_path)
+        self.ensure_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        """Open a short-lived transaction connection with safe defaults."""
-        connection = sqlite3.connect(self.database_path, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
-
-    def _ensure_schema(self) -> None:
-        """Create the job table and its idempotency index."""
-        with self._connect() as connection:
-            connection.execute(
+    def ensure_schema(self) -> None:
+        """Create the job table and add columns introduced after it shipped."""
+        self.database.apply_schema(
+            (
                 """
                 CREATE TABLE IF NOT EXISTS evolution_jobs (
                     job_id TEXT PRIMARY KEY,
@@ -178,21 +172,17 @@ class SQLiteEvolutionJobStore:
                     lease_token TEXT,
                     tenant_id TEXT
                 )
-                """
-            )
-            columns = {
-                row["name"] for row in connection.execute("PRAGMA table_info(evolution_jobs)")
-            }
-            if "attempt_count" not in columns:
-                connection.execute(
-                    "ALTER TABLE evolution_jobs ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"
-                )
-            if "lease_expires_at" not in columns:
-                connection.execute("ALTER TABLE evolution_jobs ADD COLUMN lease_expires_at REAL")
-            if "lease_token" not in columns:
-                connection.execute("ALTER TABLE evolution_jobs ADD COLUMN lease_token TEXT")
-            if "tenant_id" not in columns:
-                connection.execute("ALTER TABLE evolution_jobs ADD COLUMN tenant_id TEXT")
+                """,
+            ),
+            added_columns={
+                "evolution_jobs": {
+                    "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+                    "lease_expires_at": "REAL",
+                    "lease_token": "TEXT",
+                    "tenant_id": "TEXT",
+                }
+            },
+        )
 
     @staticmethod
     def _fingerprint(graph_id: str, k_rounds: int, tenant_id: str | None = None) -> str:
@@ -235,7 +225,7 @@ class SQLiteEvolutionJobStore:
 
         def create() -> EvolutionJob:
             now = time.time()
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     if storage_idempotency_key is not None:
@@ -305,7 +295,7 @@ class SQLiteEvolutionJobStore:
             raise ValueError("job_id must be non-empty")
 
         def read() -> EvolutionJob | None:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 row = connection.execute(
                     "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
                 ).fetchone()
@@ -317,7 +307,7 @@ class SQLiteEvolutionJobStore:
         """Return queue counts from one consistent SQLite read."""
 
         def read_counts() -> EvolutionJobCounts:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 rows = connection.execute(
                     "SELECT status, COUNT(*) AS count FROM evolution_jobs GROUP BY status"
                 ).fetchall()
@@ -343,7 +333,7 @@ class SQLiteEvolutionJobStore:
             raise ValueError(f"unsupported evolution job status: {status}")
 
         def write() -> EvolutionJob:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 now = time.time()
                 connection.execute("BEGIN IMMEDIATE")
                 try:
@@ -384,7 +374,7 @@ class SQLiteEvolutionJobStore:
             raise ValueError("lease_token must be non-empty and lease_seconds must be positive")
 
         def renew() -> EvolutionJob:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 now = time.time()
                 cursor = connection.execute(
                     "UPDATE evolution_jobs SET updated_at = ?, lease_expires_at = ? "
@@ -408,7 +398,7 @@ class SQLiteEvolutionJobStore:
             raise ValueError("lease_seconds must be positive")
 
         def claim() -> EvolutionJob | None:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     row = connection.execute(
@@ -443,7 +433,7 @@ class SQLiteEvolutionJobStore:
             raise ValueError("max_attempts must be positive")
 
         def recover() -> int:
-            with self._connect() as connection:
+            with self.database.connect() as connection:
                 cursor = connection.execute(
                     "UPDATE evolution_jobs SET status = CASE WHEN attempt_count >= ? "
                     "THEN 'failed' ELSE 'queued' END, detail = CASE WHEN attempt_count >= ? "
@@ -458,45 +448,17 @@ class SQLiteEvolutionJobStore:
         return await asyncio.to_thread(recover)
 
 
-def _load_asyncpg() -> Any:
-    """Load the optional Postgres driver only when this store is used."""
-    try:
-        import asyncpg
-    except ImportError as exc:  # pragma: no cover - depends on optional install
-        raise RuntimeError(
-            "asyncpg is not installed; install methodos[postgres] to enable Postgres"
-        ) from exc
-    return asyncpg
-
-
 class PostgresEvolutionJobStore:
     """Postgres-backed job store for horizontally scaled queue runners."""
 
     def __init__(self, *, dsn: str, min_size: int = 1, max_size: int = 10) -> None:
         """Configure a pool without opening a network connection."""
-        if not dsn.strip():
-            raise ValueError("dsn must not be empty")
-        if min_size < 1 or max_size < min_size:
-            raise ValueError("pool sizes must satisfy 1 <= min_size <= max_size")
-        self.dsn = dsn
-        self.min_size = min_size
-        self.max_size = max_size
-        self._pool: Any | None = None
-
-    async def initialize(self) -> None:
-        """Open the pool and create the idempotent job schema."""
-        if self._pool is not None:
-            return
-        asyncpg = _load_asyncpg()
-        self._pool = await asyncpg.create_pool(
-            dsn=self.dsn,
-            min_size=self.min_size,
-            max_size=self.max_size,
-        )
-        try:
-            async with self._pool.acquire() as connection:
-                await connection.execute(
-                    """
+        self.postgres = PostgresPool(
+            dsn=dsn,
+            min_size=min_size,
+            max_size=max_size,
+            statements=(
+                """
                     CREATE TABLE IF NOT EXISTS methodos_evolution_jobs (
                         job_id TEXT PRIMARY KEY,
                         graph_id TEXT NOT NULL,
@@ -512,37 +474,23 @@ class PostgresEvolutionJobStore:
                         lease_token TEXT,
                         tenant_id TEXT
                     )
-                    """
-                )
-                await connection.execute(
-                    "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS "
-                    "attempt_count INTEGER NOT NULL DEFAULT 0"
-                )
-                await connection.execute(
-                    "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS "
-                    "lease_expires_at DOUBLE PRECISION"
-                )
-                await connection.execute(
-                    "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT"
-                )
-                await connection.execute(
-                    "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS tenant_id TEXT"
-                )
-        except Exception:
-            await self.close()
-            raise
+                    """,
+                "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS "
+                "attempt_count INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS "
+                "lease_expires_at DOUBLE PRECISION",
+                "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT",
+                "ALTER TABLE methodos_evolution_jobs ADD COLUMN IF NOT EXISTS tenant_id TEXT",
+            ),
+        )
+
+    async def initialize(self) -> None:
+        """Open the pool and create the idempotent job schema."""
+        await self.postgres.open()
 
     async def close(self) -> None:
         """Close the pool if it is open."""
-        if self._pool is not None:
-            await self._pool.close()
-            self._pool = None
-
-    async def _get_pool(self) -> Any:
-        """Return an initialized pool."""
-        await self.initialize()
-        assert self._pool is not None
-        return self._pool
+        await self.postgres.close()
 
     @staticmethod
     def _record(row: Any) -> EvolutionJob:
@@ -572,7 +520,7 @@ class PostgresEvolutionJobStore:
             if tenant_id is not None and idempotency_key
             else idempotency_key
         )
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         now = time.time()
         async with pool.acquire() as connection, connection.transaction():
             if storage_idempotency_key is not None:
@@ -643,7 +591,7 @@ class PostgresEvolutionJobStore:
         """Return a job by id, or `None` when it is unknown."""
         if not job_id:
             raise ValueError("job_id must be non-empty")
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             row = await connection.fetchrow(
                 "SELECT * FROM methodos_evolution_jobs WHERE job_id = $1", job_id
@@ -652,7 +600,7 @@ class PostgresEvolutionJobStore:
 
     async def counts(self) -> EvolutionJobCounts:
         """Return queue counts from a shared Postgres read."""
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             rows = await connection.fetch(
                 "SELECT status, COUNT(*) AS count FROM methodos_evolution_jobs GROUP BY status"
@@ -668,7 +616,7 @@ class PostgresEvolutionJobStore:
         """Claim one queued job using row locks across workers."""
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection, connection.transaction():
             row = await connection.fetchrow(
                 "SELECT * FROM methodos_evolution_jobs WHERE status = 'queued' "
@@ -693,7 +641,7 @@ class PostgresEvolutionJobStore:
         """Requeue expired jobs or mark them failed after `max_attempts`."""
         if max_attempts <= 0:
             raise ValueError("max_attempts must be positive")
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             result = await connection.execute(
                 "UPDATE methodos_evolution_jobs SET status = CASE WHEN attempt_count >= $1 "
@@ -718,7 +666,7 @@ class PostgresEvolutionJobStore:
         """Persist a state transition and return the resulting job."""
         if status not in JOB_STATUSES:
             raise ValueError(f"unsupported evolution job status: {status}")
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         async with pool.acquire() as connection:
             if lease_token is None:
                 row = await connection.fetchrow(
@@ -753,7 +701,7 @@ class PostgresEvolutionJobStore:
         """Extend a running lease only for its current owner."""
         if not lease_token or lease_seconds <= 0:
             raise ValueError("lease_token must be non-empty and lease_seconds must be positive")
-        pool = await self._get_pool()
+        pool = await self.postgres.open()
         now = time.time()
         async with pool.acquire() as connection:
             row = await connection.fetchrow(

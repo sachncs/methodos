@@ -1,0 +1,235 @@
+"""Shared database plumbing for every SQLite and Postgres backed store.
+
+The graph repositories, the evolution job stores, the token budgets and the
+circuit breakers all persist state in the same two engines. This module owns
+the parts they have in common, so each store only states its own schema and
+queries:
+
+- `OptionalDependency`: loads an optional extra (`asyncpg`, `sqlite_vec`) and
+  explains which `methodos[extra]` to install when it is missing.
+- `SqliteDatabase`: opens short-lived, contention-safe SQLite connections and
+  applies idempotent schema statements and additive column migrations.
+- `PostgresPool`: lazily opens one asyncpg pool, applies schema statements and
+  versioned migrations once, and closes itself if that setup fails.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import structlog
+
+from methodos.migrations import MigrationRunner
+
+logger = structlog.get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class OptionalDependency:
+    """A module shipped behind a `methodos[extra]` install option.
+
+    Attributes:
+        module: Importable module name.
+        extra: Name of the package extra that installs it.
+        purpose: Human-readable feature the module enables.
+    """
+
+    module: str
+    extra: str
+    purpose: str
+
+    def available(self) -> bool:
+        """Return whether the module can be imported."""
+        return importlib.util.find_spec(self.module) is not None
+
+    def load(self) -> ModuleType:
+        """Import and return the module.
+
+        Raises:
+            RuntimeError: If the module is not installed.
+        """
+        try:
+            return importlib.import_module(self.module)
+        except ImportError as exc:
+            raise RuntimeError(
+                f"{self.module} is not installed; install methodos[{self.extra}] "
+                f"to enable {self.purpose}"
+            ) from exc
+
+
+ASYNCPG = OptionalDependency(module="asyncpg", extra="postgres", purpose="Postgres")
+SQLITE_VEC = OptionalDependency(module="sqlite_vec", extra="vec", purpose="vector search")
+
+
+@dataclass(frozen=True, slots=True)
+class SqliteDatabase:
+    """A SQLite file opened through short-lived autocommit connections.
+
+    Connections use WAL journaling and a busy timeout so that several
+    processes can share one file. Callers open an explicit `BEGIN IMMEDIATE`
+    transaction when they need atomic read-modify-write.
+
+    Attributes:
+        path: Database file; its parent directory is created on construction.
+        pragmas: Extra `PRAGMA` statements run on every new connection.
+        extension: Loadable extension (for example sqlite-vec) to enable.
+    """
+
+    path: Path
+    pragmas: tuple[str, ...] = ()
+    extension: OptionalDependency | None = None
+    base_pragmas: tuple[str, ...] = field(
+        default=("journal_mode = WAL", "busy_timeout = 5000"), init=False
+    )
+
+    def __post_init__(self) -> None:
+        """Create the parent directory of the database file."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def connect(self) -> sqlite3.Connection:
+        """Open a connection with row access by name and the configured pragmas."""
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        for pragma in (*self.base_pragmas, *self.pragmas):
+            connection.execute(f"PRAGMA {pragma}")
+        if self.extension is not None:
+            connection.enable_load_extension(True)
+            self.extension.load().load(connection)
+            connection.enable_load_extension(False)
+        return connection
+
+    def apply_schema(
+        self,
+        statements: Iterable[str],
+        *,
+        added_columns: Mapping[str, Mapping[str, str]] | None = None,
+        migrations: MigrationRunner | None = None,
+        metadata_table: str = "schema_meta",
+    ) -> None:
+        """Create tables idempotently, then add missing columns and migrate.
+
+        Args:
+            statements: `CREATE ... IF NOT EXISTS` statements, run in order.
+            added_columns: `{table: {column: column_definition}}` for columns
+                introduced after the table first shipped.
+            migrations: Versioned migrations tracked in `metadata_table`.
+            metadata_table: Single-row table holding the schema version.
+        """
+        with self.connect() as connection:
+            for statement in statements:
+                connection.execute(statement)
+            for table, columns in (added_columns or {}).items():
+                existing = self.column_names(connection, table)
+                for column, definition in columns.items():
+                    if column not in existing:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                        logger.info("sqlite_column_added", table=table, column=column)
+            if migrations is not None:
+                row = connection.execute(f"SELECT version FROM {metadata_table}").fetchone()
+                migrations.apply_sqlite(
+                    connection,
+                    0 if row is None else int(row["version"]),
+                    metadata_table=metadata_table,
+                )
+
+    @staticmethod
+    def column_names(connection: sqlite3.Connection, table: str) -> set[str]:
+        """Return the column names of `table`."""
+        return {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+    @staticmethod
+    def statements(script: str) -> tuple[str, ...]:
+        """Split a `;`-separated SQL script into non-empty statements."""
+        return tuple(part.strip() for part in script.split(";") if part.strip())
+
+
+class PostgresPool:
+    """A lazily opened asyncpg pool with one-time schema setup.
+
+    Attributes:
+        dsn: asyncpg connection string.
+        min_size: Minimum pooled connections.
+        max_size: Maximum pooled connections.
+        pool: The open asyncpg pool, or `None` before first use.
+    """
+
+    def __init__(
+        self,
+        *,
+        dsn: str,
+        min_size: int = 1,
+        max_size: int = 10,
+        statements: Iterable[str] = (),
+        migrations: MigrationRunner | None = None,
+        metadata_table: str = "methodos_schema_meta",
+    ) -> None:
+        """Validate settings without opening a network connection.
+
+        Args:
+            dsn: asyncpg connection string; must not be blank.
+            min_size: Minimum pooled connections (at least 1).
+            max_size: Maximum pooled connections (at least `min_size`).
+            statements: Idempotent schema statements run when the pool opens.
+            migrations: Versioned migrations tracked in `metadata_table`.
+            metadata_table: Single-row table holding the schema version.
+
+        Raises:
+            ValueError: If the DSN is blank or the pool sizes are inconsistent.
+        """
+        if not dsn.strip():
+            raise ValueError("dsn must not be empty")
+        if min_size < 1 or max_size < min_size:
+            raise ValueError("pool sizes must satisfy 1 <= min_size <= max_size")
+        self.dsn = dsn
+        self.min_size = min_size
+        self.max_size = max_size
+        self.statements = tuple(statements)
+        self.migrations = migrations
+        self.metadata_table = metadata_table
+        self.pool: Any | None = None
+
+    async def open(self) -> Any:
+        """Return the pool, creating it and applying the schema on first use.
+
+        Raises:
+            RuntimeError: If asyncpg is not installed.
+        """
+        if self.pool is not None:
+            return self.pool
+        asyncpg = ASYNCPG.load()
+        self.pool = await asyncpg.create_pool(
+            dsn=self.dsn, min_size=self.min_size, max_size=self.max_size
+        )
+        try:
+            async with self.pool.acquire() as connection:
+                for statement in self.statements:
+                    await connection.execute(statement)
+                if self.migrations is not None:
+                    version = await connection.fetchval(
+                        f"SELECT version FROM {self.metadata_table} LIMIT 1"
+                    )
+                    await self.migrations.apply_asyncpg(
+                        connection,
+                        0 if version is None else int(version),
+                        metadata_table=self.metadata_table,
+                    )
+        except Exception:
+            logger.exception("postgres_schema_setup_failed", min_size=self.min_size)
+            await self.close()
+            raise
+        logger.info("postgres_pool_opened", min_size=self.min_size, max_size=self.max_size)
+        return self.pool
+
+    async def close(self) -> None:
+        """Close the pool if it is open."""
+        if self.pool is not None:
+            await self.pool.close()
+            self.pool = None
+            logger.info("postgres_pool_closed")
