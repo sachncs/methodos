@@ -43,6 +43,32 @@ class TestPublicApi:
             "Trajectory",
             "__version__",
         ],
+        "methodos.adapter": ["AgentState", "GuidanceCache", "GuidanceKey", "PGAdapter", "Solver"],
+        "methodos.domain": [],
+        "methodos.evolution": [
+            "AcceptanceGate",
+            "ActionExecutor",
+            "BinaryScorer",
+            "EvolutionEngine",
+            "EvolutionState",
+            "MeanScoreGate",
+            "NullActionExecutor",
+            "PairedBootstrapGate",
+            "PreparedCandidate",
+            "Refiner",
+            "RefinerResponseParser",
+            "Rejection",
+            "RejectionMemory",
+            "RolloutBatch",
+            "RolloutResult",
+            "RolloutRunner",
+            "RoundOutcome",
+            "StructuralCheck",
+            "TaskScorer",
+            "TraceTail",
+            "TrainingStrides",
+        ],
+        "methodos.guidance": ["GuidanceGenerator", "GuidancePrompt"],
         "methodos.jobs": [
             "EvolutionJob",
             "EvolutionJobCounts",
@@ -148,14 +174,6 @@ class TestPublicApi:
         "TokenBudget",
         "VectorIndex",
     ]
-    CURATED_PACKAGES: ClassVar[tuple[str, ...]] = (
-        "methodos.cli",
-        "methodos.jobs",
-        "methodos.llm",
-        "methodos.logs",
-        "methodos.service",
-        "methodos.storage",
-    )
 
     @staticmethod
     def modules() -> list[ModuleType]:
@@ -172,14 +190,10 @@ class TestPublicApi:
         module = importlib.import_module(module_name)
         assert sorted(module.__all__) == self.EXPORTS[module_name]
 
-    def test_curated_modules_declare_all(self) -> None:
-        curated = [
-            module
-            for module in self.modules()
-            if module.__name__.startswith(self.CURATED_PACKAGES) or module is methodos
-        ]
-        assert len(curated) > len(self.CURATED_PACKAGES)
-        assert [module.__name__ for module in curated if "__all__" not in vars(module)] == []
+    def test_every_module_declares_all(self) -> None:
+        modules = self.modules()
+        assert len(modules) > 30
+        assert [module.__name__ for module in modules if "__all__" not in vars(module)] == []
 
     def test_declared_exports_resolve_without_duplicates(self) -> None:
         for module in self.modules():

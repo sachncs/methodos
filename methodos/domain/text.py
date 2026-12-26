@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+__all__ = ["TokenTail"]
+
 
 @dataclass(frozen=True, slots=True)
 class TokenTail:
