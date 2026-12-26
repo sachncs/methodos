@@ -35,15 +35,10 @@ import tempfile
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 import aiofiles
 import aiosqlite
-
-try:
-    import sqlite_vec
-except ImportError:  # pragma: no cover - exercised by the production image
-    sqlite_vec = None
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.migrations import Migration, MigrationRunner
@@ -60,40 +55,9 @@ from methodos.storage.contracts import (
     Task,
     Trajectory,
 )
+from methodos.storage.vector import SilentVectorIndex, SqliteVecIndex, VectorIndex
 
 logger = logging.getLogger(__name__)
-
-
-@runtime_checkable
-class VectorIndex(Protocol):
-    """Sync semantic-search interface.
-
-    Implementations: `SilentVectorIndex` (default), `SqliteVecIndex`.
-    """
-
-    def upsert(self, key: str, vector: list[float]) -> None:
-        """Store `vector` under `key`, replacing any existing entry."""
-        ...
-
-    def query(self, vector: list[float], k: int) -> list[ScoredMatch]:
-        """Return up to `k` matches nearest to `vector` by cosine distance."""
-        ...
-
-
-# ----------------------------------------------------------------------------
-# No-op VectorIndex
-# ----------------------------------------------------------------------------
-
-
-class SilentVectorIndex:
-    """Default VectorIndex impl. Satisfies the Protocol with zero side effects."""
-
-    def upsert(self, key: str, vector: list[float]) -> None:
-        """No-op."""
-
-    def query(self, vector: list[float], k: int) -> list[ScoredMatch]:
-        """Always returns empty."""
-        return []
 
 
 # ----------------------------------------------------------------------------
@@ -1340,100 +1304,6 @@ class PostgresRepository:
                     steps=tuple((s[0], s[1]) for s in record["steps"]),
                     score=record["score"],
                 )
-
-
-# ----------------------------------------------------------------------------
-# SqliteVecIndex (opt-in via PGRAPH_VEC=1)
-# ----------------------------------------------------------------------------
-
-
-class SqliteVecIndex:
-    """VectorIndex backed by sqlite-vec.
-
-    Loaded only when `PGRAPH_VEC=1`. Uses sqlite-vec's vec0 virtual table
-    with cosine distance. The `db_path` is shared with `SQLiteRepository`
-    so a single file holds both relational + vector data.
-    """
-
-    def __init__(self, *, db_path: Path, dim: int) -> None:
-        """Initialize the vector index.
-
-        Args:
-            db_path: SQLite file path (shared with `SQLiteRepository`).
-            dim: Embedding dimensionality; must be positive.
-        """
-        if dim <= 0:
-            raise ValueError(f"dim must be positive, got {dim}")
-        if sqlite_vec is None:
-            raise RuntimeError(
-                "sqlite-vec is not installed; install methodos[vec] to enable vector search"
-            )
-        self.db_path = Path(db_path)
-        self.dim = dim
-        self.vec = sqlite_vec
-        self.ensure_table()
-
-    def connect(self) -> sqlite3.Connection:
-        """Open a sqlite-vec-enabled connection for vector queries."""
-        conn = sqlite3.connect(self.db_path, isolation_level=None)
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        conn.row_factory = sqlite3.Row
-        conn.enable_load_extension(True)
-        self.vec.load(conn)
-        conn.enable_load_extension(False)
-        return conn
-
-    def ensure_table(self) -> None:
-        """Create the `vec_nodes` virtual table if it does not exist."""
-        with self.connect() as conn:
-            conn.execute(
-                f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_nodes "
-                f"USING vec0(key TEXT PRIMARY KEY, embedding float[{self.dim}])"
-            )
-
-    def upsert(self, key: str, vector: list[float]) -> None:
-        """Store a vector under `key`, replacing any existing entry.
-
-        Args:
-            key: Unique identifier for the vector.
-            vector: Embedding values; must have length equal to `dim`.
-
-        Raises:
-            ValueError: If `len(vector) != dim`.
-        """
-        if len(vector) != self.dim:
-            raise ValueError(f"vector length {len(vector)} != dim {self.dim}")
-        packed = self.vec.serialize_float32(vector)
-        with self.connect() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO vec_nodes (key, embedding) VALUES (?, ?)",
-                (key, packed),
-            )
-
-    def query(self, vector: list[float], k: int) -> list[ScoredMatch]:
-        """Return up to `k` vectors nearest to `vector` by cosine distance.
-
-        Args:
-            vector: Query embedding; must have length equal to `dim`.
-            k: Maximum number of matches to return.
-
-        Returns:
-            Matches sorted by similarity (highest first). Empty when `k <= 0`,
-            the query vector has wrong length, or the index is empty.
-        """
-        if len(vector) != self.dim:
-            raise ValueError(f"vector length {len(vector)} != dim {self.dim}")
-        if k <= 0:
-            return []
-        packed = self.vec.serialize_float32(vector)
-        with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT key, distance FROM vec_nodes "
-                "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-                (packed, k),
-            ).fetchall()
-        return [ScoredMatch(key=row["key"], score=1.0 - row["distance"]) for row in rows]
 
 
 # ----------------------------------------------------------------------------
