@@ -20,6 +20,8 @@
   --accent-text: #45570c;
   --surface: #ffffff;
   --focus: #3f6d00;
+  --core: #131414;
+  --bar-muted: #858680;
 
   /* Code */
   --code-bg: #ffffff;
@@ -43,6 +45,52 @@
   --radius: 10px;
   --radius-lg: 16px;
   --measure: 70ch;
+}
+
+/* Dark theme: chosen explicitly (data-theme, set before paint by the inline
+   script in BaseLayout) or, without JavaScript, from the OS preference. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #111212;
+  --paper-2: #18191a;
+  --paper-3: #252724;
+  --ink: #eeede6;
+  --ink-2: #d2d1c9;
+  --muted: #a5a69e;
+  --line: #2b2d2a;
+  --line-strong: #474943;
+  --accent-text: #c9f25f;
+  --surface: #161717;
+  --focus: #c9f25f;
+  --core: #2c2e2b;
+  --bar-muted: #8d8e86;
+  --code-bg: #0d1117;
+  --code-border: #2b2d2a;
+  --code-inline-bg: #23261f;
+  --code-inline-fg: #d6f08e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --paper: #111212;
+    --paper-2: #18191a;
+    --paper-3: #252724;
+    --ink: #eeede6;
+    --ink-2: #d2d1c9;
+    --muted: #a5a69e;
+    --line: #2b2d2a;
+    --line-strong: #474943;
+    --accent-text: #c9f25f;
+    --surface: #161717;
+    --focus: #c9f25f;
+    --core: #2c2e2b;
+    --bar-muted: #8d8e86;
+    --code-bg: #0d1117;
+    --code-border: #2b2d2a;
+    --code-inline-bg: #23261f;
+    --code-inline-fg: #d6f08e;
+  }
 }
 
 *,
@@ -208,6 +256,18 @@ pre code {
   color: var(--shiki-light);
   font-style: var(--shiki-light-font-style);
   font-weight: var(--shiki-light-font-weight);
+}
+:root[data-theme="dark"] .astro-code,
+:root[data-theme="dark"] .astro-code span {
+  color: var(--shiki-dark);
+  font-style: var(--shiki-dark-font-style);
+  font-weight: var(--shiki-dark-font-weight);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .astro-code,
+  :root:not([data-theme]) .astro-code span {
+    color: var(--shiki-dark);
+  }
 }
 
 main:focus {
