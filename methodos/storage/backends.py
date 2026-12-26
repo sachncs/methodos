@@ -59,11 +59,18 @@ class OptionalDependency:
     purpose: str
 
     def available(self) -> bool:
-        """Return whether the module can be imported."""
+        """Return whether the module can be imported.
+
+        Returns:
+            `True` when the module is installed.
+        """
         return importlib.util.find_spec(self.module) is not None
 
     def load(self) -> ModuleType:
         """Import and return the module.
+
+        Returns:
+            The imported module.
 
         Raises:
             RuntimeError: If the module is not installed.
@@ -189,12 +196,27 @@ class SqliteDatabase:
 
     @staticmethod
     def column_names(connection: sqlite3.Connection, table: str) -> set[str]:
-        """Return the column names of `table`."""
+        """Return the column names of `table`.
+
+        Args:
+            connection: Open connection to the database.
+            table: Name of an existing table.
+
+        Returns:
+            The table's column names.
+        """
         return {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
 
     @staticmethod
     def statements(script: str) -> tuple[str, ...]:
-        """Split a `;`-separated SQL script into non-empty statements."""
+        """Split a `;`-separated SQL script into non-empty statements.
+
+        Args:
+            script: SQL statements separated by `;`.
+
+        Returns:
+            The stripped, non-empty statements in order.
+        """
         return tuple(part.strip() for part in script.split(";") if part.strip())
 
 
