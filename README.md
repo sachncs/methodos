@@ -88,6 +88,15 @@ for _ in range(3):
     trajectory.append((action, "(host provides observation)"))
 ```
 
+## Evaluation status
+
+This repository has not published HotpotQA results yet; no EM or F1 number in
+this README or in `docs/` is a methodos measurement. The paper reports, for
+HotpotQA (arXiv 2609.09153, Table 2), 66.30 EM and 78.79 F1 for its Mode 5
+graph guidance against 58.8 EM and 71.21 F1 for the unguided baseline. These
+are paper-reported numbers. `eval/hotpotqa/` is the harness for reproducing
+them; see [docs/evaluation.md](docs/evaluation.md).
+
 ## Install
 
 ```bash
