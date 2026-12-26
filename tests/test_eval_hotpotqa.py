@@ -10,12 +10,9 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from eval.hotpotqa.run import (
-    AnswerScorer,
-    EvalResult,
-    EvaluationAgents,
-    HotpotQAEvaluation,
-)
+from eval.hotpotqa.records import DEFAULT_RESULTS_DIR
+from eval.hotpotqa.run import EvaluationAgents, HotpotQAEvaluation
+from eval.hotpotqa.scoring import AnswerScorer, EvalResult
 from eval.hotpotqa.solver import EchoSearch
 from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQADataset, HotpotQATask
 from methodos.domain.schema import Node, ProceduralGraph
@@ -209,7 +206,7 @@ class TestEchoSearch:
 class TestHotpotQAEvaluation:
     def test_from_argv_parses_cli_arguments(self) -> None:
         evaluation = HotpotQAEvaluation.from_argv(
-            ["--graph-id", "g", "--n", "3", "--seed", "7", "--model", "m"]
+            ["--graph-id", "g", "--n", "3", "--seed", "7", "--model", "m", "--results-dir", "out"]
         )
         assert (evaluation.graph_id, evaluation.n, evaluation.seed, evaluation.model) == (
             "g",
@@ -217,6 +214,7 @@ class TestHotpotQAEvaluation:
             7,
             "m",
         )
+        assert evaluation.results_dir == Path("out")
 
     def test_from_argv_defaults(self) -> None:
         evaluation = HotpotQAEvaluation.from_argv([])
@@ -226,6 +224,7 @@ class TestHotpotQAEvaluation:
             0,
             "gpt-4o-mini",
         )
+        assert evaluation.results_dir == DEFAULT_RESULTS_DIR
 
     async def test_run_one_scores_answer_without_graph(self) -> None:
         llm = CannedLLM("Answer: Paris")

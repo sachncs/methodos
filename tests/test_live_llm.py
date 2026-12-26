@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.hotpotqa.run import AnswerScorer
+from eval.hotpotqa.scoring import AnswerScorer
 from eval.hotpotqa.solver import EchoSearch, HotpotQASolver
 from eval.hotpotqa.tasks import HotpotQADataset, HotpotQATask
 from methodos.adapter import AgentState, PGAdapter

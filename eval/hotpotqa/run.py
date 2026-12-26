@@ -1,4 +1,4 @@
-"""HotpotQA evaluation runner: paired with-PG vs without-PG comparison."""
+"""HotpotQA evaluation runner: paired baseline vs graph-guided runs with manifests."""
 
 from __future__ import annotations
 
@@ -7,11 +7,23 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, ClassVar
 
 import structlog
 
+from eval.hotpotqa.records import (
+    DEFAULT_RESULTS_DIR,
+    GitRevision,
+    RunDirectory,
+    RunManifest,
+    RunMode,
+    RunRecord,
+)
+from eval.hotpotqa.scoring import AnswerScorer, EvalResult
 from eval.hotpotqa.solver import EchoSearch, HotpotQASolver
-from eval.hotpotqa.tasks import HotpotQADataset
+from eval.hotpotqa.tasks import HotpotQADataset, HotpotQATask
+from methodos import __version__
 from methodos.adapter import AgentState, PGAdapter
 from methodos.domain.schema import ProceduralGraph
 from methodos.llm import LiteLLMClient, LLMClient
@@ -19,78 +31,6 @@ from methodos.logs import LoggingConfigurator
 from methodos.storage import Repository, StorageSettings
 
 logger = structlog.get_logger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class EvalResult:
-    """One result row."""
-
-    task_id: str
-    question: str
-    expected_answer: str
-    predicted_answer: str
-    with_pg: bool
-    em: float  # exact match
-    f1: float  # token F1
-
-
-@dataclass(frozen=True)
-class EvalAggregates:
-    """Aggregate EM and F1 across an evaluation set."""
-
-    em: float
-    f1: float
-    n: int
-
-
-class AnswerScorer:
-    """SQuAD-style answer scoring: normalization, exact match and token F1."""
-
-    @staticmethod
-    def normalize(text: str) -> str:
-        """Lowercase, strip, collapse whitespace, return single-spaced string."""
-        return " ".join(text.lower().strip().split())
-
-    @classmethod
-    def exact_match(cls, predicted: str, gold: str) -> float:
-        """Return 1.0 if normalized strings match, else 0.0."""
-        return 1.0 if cls.normalize(predicted) == cls.normalize(gold) else 0.0
-
-    @classmethod
-    def token_f1(cls, predicted: str, gold: str) -> float:
-        """Compute token-level F1 between predicted and gold strings."""
-        predicted_tokens = cls.normalize(predicted).split()
-        gold_tokens = cls.normalize(gold).split()
-        if not predicted_tokens or not gold_tokens:
-            return 0.0
-        common: dict[str, int] = {}
-        for token in predicted_tokens:
-            common[token] = common.get(token, 0) + 1
-        overlap = 0
-        for token in gold_tokens:
-            if common.get(token, 0) > 0:
-                overlap += 1
-                common[token] -= 1
-        if overlap == 0:
-            return 0.0
-        precision = overlap / len(predicted_tokens)
-        recall = overlap / len(gold_tokens)
-        return 2 * precision * recall / (precision + recall)
-
-    @staticmethod
-    def aggregate(results: Sequence[EvalResult]) -> EvalAggregates:
-        """Aggregate EM and F1 across `results`.
-
-        Returns:
-            Zero-valued aggregates if `results` is empty.
-        """
-        if not results:
-            return EvalAggregates(em=0.0, f1=0.0, n=0)
-        return EvalAggregates(
-            em=sum(r.em for r in results) / len(results),
-            f1=sum(r.f1 for r in results) / len(results),
-            n=len(results),
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,20 +45,53 @@ class EvaluationAgents:
     llm: LLMClient
     search: Callable[[str], Awaitable[str]]
 
+    SOLVER_MAX_STEPS: ClassVar[int] = 4
+    GUIDANCE_HOPS: ClassVar[int] = 2
+    TRAJECTORY_WINDOW: ClassVar[int] = 3
+
     def solver(self) -> HotpotQASolver:
         """Return a new four-step HotpotQA solver."""
-        return HotpotQASolver(llm=self.llm, search=self.search, max_steps=4)
+        return HotpotQASolver(llm=self.llm, search=self.search, max_steps=self.SOLVER_MAX_STEPS)
 
     def adapter(self, solver: HotpotQASolver, graph: ProceduralGraph | None) -> PGAdapter | None:
         """Return a `PGAdapter` around `solver`, or `None` when there is no graph."""
         if graph is None:
             return None
-        return PGAdapter(solver=solver, graph=graph, llm=self.llm)
+        return PGAdapter(
+            solver=solver,
+            graph=graph,
+            llm=self.llm,
+            guidance_hops=self.GUIDANCE_HOPS,
+            trajectory_window=self.TRAJECTORY_WINDOW,
+        )
+
+    @classmethod
+    def guidance_config(cls, graph: ProceduralGraph | None) -> dict[str, Any]:
+        """Return the guidance settings recorded in a run manifest.
+
+        Args:
+            graph: Graph used for guidance, or `None` for a baseline run.
+
+        Returns:
+            Graph id and revision plus the solver and adapter settings.
+        """
+        return {
+            "graph_id": None if graph is None else graph.id,
+            "graph_revision": None if graph is None else graph.revision,
+            "guidance_hops": cls.GUIDANCE_HOPS if graph is not None else None,
+            "trajectory_window": cls.TRAJECTORY_WINDOW if graph is not None else None,
+            "solver_max_steps": cls.SOLVER_MAX_STEPS,
+            "temperature": 0.0,
+        }
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HotpotQAEvaluation:
-    """Paired with-PG vs without-PG evaluation over HotpotQA.
+    """Paired baseline vs graph-guided evaluation over HotpotQA.
+
+    Each call to `execute` writes one baseline run and, when a graph is
+    loaded, one graph-guided run over the same tasks, each to its own
+    `results_dir/<run_id>/` directory (see `eval.hotpotqa.records`).
 
     Attributes:
         graph_id: Optional graph id to load via `StorageSettings.from_env().open()`.
@@ -128,6 +101,9 @@ class HotpotQAEvaluation:
         dataset: Where to store / find the HotpotQA JSONL.
         limit: Max examples to download on first run.
         search: Async search backend; the default echoes the query back.
+        results_dir: Root directory for run directories.
+        llm: LLM to use instead of `LiteLLMClient(model=model)`.
+        git: Reads the commit recorded in manifests.
     """
 
     graph_id: str | None = None
@@ -137,6 +113,9 @@ class HotpotQAEvaluation:
     dataset: HotpotQADataset = field(default_factory=HotpotQADataset)
     limit: int = 500
     search: Callable[[str], Awaitable[str]] = field(default_factory=EchoSearch)
+    results_dir: Path = DEFAULT_RESULTS_DIR
+    llm: LLMClient | None = None
+    git: GitRevision = field(default_factory=GitRevision)
 
     @classmethod
     def from_argv(cls, argv: Sequence[str] | None = None) -> HotpotQAEvaluation:
@@ -148,17 +127,19 @@ class HotpotQAEvaluation:
         Returns:
             The configured evaluation.
         """
-        parser = argparse.ArgumentParser()
+        parser = argparse.ArgumentParser(description="Run the HotpotQA evaluation.")
         parser.add_argument("--graph-id", default=None)
         parser.add_argument("--n", type=int, default=200)
         parser.add_argument("--seed", type=int, default=0)
         parser.add_argument("--model", default="gpt-4o-mini")
+        parser.add_argument("--results-dir", type=Path, default=DEFAULT_RESULTS_DIR)
         arguments = parser.parse_args(argv)
         return cls(
             graph_id=arguments.graph_id,
             n=arguments.n,
             seed=arguments.seed,
             model=arguments.model,
+            results_dir=arguments.results_dir,
         )
 
     @staticmethod
@@ -202,41 +183,81 @@ class HotpotQAEvaluation:
 
     async def load_graph(self) -> ProceduralGraph | None:
         """Load the configured graph, or `None` when unset or missing."""
-        repo: Repository = StorageSettings.from_env().open()
         if self.graph_id is None:
             return None
+        repo: Repository = StorageSettings.from_env().open()
+        await repo.initialize()
         try:
             return await repo.load_graph(self.graph_id)
         except FileNotFoundError:
             logger.warning("hotpotqa_graph_not_found", graph_id=self.graph_id)
             return None
+        finally:
+            await repo.close()
 
-    async def execute(self) -> None:
-        """Run the paired evaluation and print EM/F1 for both arms and their delta."""
-        graph = await self.load_graph()
-
+    def load_tasks(self) -> list[HotpotQATask]:
+        """Return the first `n` tasks, shuffled with `seed`."""
         data_path = self.dataset.download_if_missing(limit=self.limit)
         tasks = list(HotpotQADataset.load_tasks(path=data_path, limit=self.n))
-        rng = random.Random(self.seed)
-        rng.shuffle(tasks)
-        logger.info("hotpotqa_eval_started", tasks=len(tasks), with_graph=graph is not None)
+        random.Random(self.seed).shuffle(tasks)
+        return tasks
 
-        agents = EvaluationAgents(llm=LiteLLMClient(model=self.model), search=self.search)
+    def record(
+        self,
+        *,
+        mode: RunMode,
+        tasks: Sequence[HotpotQATask],
+        results: Sequence[EvalResult],
+        graph: ProceduralGraph | None,
+    ) -> RunRecord:
+        """Build the run record for one arm.
 
-        with_results: list[EvalResult] = []
-        without_results: list[EvalResult] = []
+        Args:
+            mode: Baseline or graph-guided.
+            tasks: Tasks evaluated, in order.
+            results: Per-task results, in the same order.
+            graph: Graph used for guidance, or `None` for the baseline arm.
 
+        Returns:
+            The record, ready for `RunDirectory.write`.
+        """
+        manifest = RunManifest.create(
+            mode=mode,
+            model=self.model,
+            seed=self.seed,
+            task_ids=[task.id for task in tasks],
+            dataset_split=self.dataset.split,
+            git=self.git.read(),
+            package_version=__version__,
+            guidance=EvaluationAgents.guidance_config(graph),
+            evolution=(
+                None
+                if graph is None
+                else {"graph_revision": graph.revision, "graph_metadata": dict(graph.metadata)}
+            ),
+        )
+        return RunRecord(manifest=manifest, results=tuple(results))
+
+    async def execute(self) -> tuple[Path, ...]:
+        """Run the evaluation, write run directories and print EM/F1.
+
+        Returns:
+            The written run directories: the baseline run, then the
+            graph-guided run when a graph was loaded.
+        """
+        graph = await self.load_graph()
+        tasks = self.load_tasks()
+        logger.info(
+            "hotpotqa_eval_started", tasks=len(tasks), with_graph=graph is not None, seed=self.seed
+        )
+        agents = EvaluationAgents(
+            llm=self.llm if self.llm is not None else LiteLLMClient(model=self.model),
+            search=self.search,
+        )
+        baseline: list[EvalResult] = []
+        guided: list[EvalResult] = []
         for task in tasks:
-            with_results.append(
-                await self.run_one(
-                    question=task.question,
-                    task_id=task.id,
-                    expected=task.answer,
-                    agents=agents,
-                    graph=graph,
-                )
-            )
-            without_results.append(
+            baseline.append(
                 await self.run_one(
                     question=task.question,
                     task_id=task.id,
@@ -245,22 +266,36 @@ class HotpotQAEvaluation:
                     graph=None,
                 )
             )
-
-        with_agg = AnswerScorer.aggregate(with_results)
-        without_agg = AnswerScorer.aggregate(without_results)
+            if graph is not None:
+                guided.append(
+                    await self.run_one(
+                        question=task.question,
+                        task_id=task.id,
+                        expected=task.answer,
+                        agents=agents,
+                        graph=graph,
+                    )
+                )
+        records = [self.record(mode=RunMode.BASELINE, tasks=tasks, results=baseline, graph=None)]
+        if graph is not None:
+            records.append(
+                self.record(mode=RunMode.GRAPH_GUIDED, tasks=tasks, results=guided, graph=graph)
+            )
+        writer = RunDirectory(root=self.results_dir)
+        directories = tuple(writer.write(record) for record in records)
         logger.info(
             "hotpotqa_eval_completed",
             tasks=len(tasks),
-            with_pg_em=with_agg.em,
-            without_pg_em=without_agg.em,
+            runs=[str(directory) for directory in directories],
         )
-        print(
-            f"HotpotQA eval (n={len(tasks)})\n"
-            f"  with PG:    EM={with_agg.em:.4f}  F1={with_agg.f1:.4f}\n"
-            f"  without PG: EM={without_agg.em:.4f}  F1={without_agg.f1:.4f}\n"
-            f"  delta:      EM={with_agg.em - without_agg.em:+.4f}  "
-            f"F1={with_agg.f1 - without_agg.f1:+.4f}\n"
-        )
+        lines = [f"HotpotQA eval (n={len(tasks)}, seed={self.seed}, model={self.model})"]
+        for record, directory in zip(records, directories, strict=True):
+            summary = record.summary()
+            lines.append(
+                f"  {summary.mode.value:<13} EM={summary.em:.4f}  F1={summary.f1:.4f}  {directory}"
+            )
+        print("\n".join(lines))
+        return directories
 
     def run(self) -> None:
         """CLI entry: `python -m eval.hotpotqa.run --graph-id X --n 200`."""

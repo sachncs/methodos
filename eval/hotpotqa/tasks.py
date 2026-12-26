@@ -36,9 +36,11 @@ class HotpotQADataset:
 
     Attributes:
         directory: Directory holding the cached JSONL file.
+        split: Dataset and split label recorded in run manifests.
     """
 
     directory: Path = DEFAULT_DATA_DIR
+    split: str = "hotpot_qa/distractor/validation"
 
     FILENAME: ClassVar[str] = "hotpotqa_dev_distractor.jsonl"
 

@@ -1,0 +1,6 @@
+{"_id": "fixture-01", "question": "Which city is the capital of the country where the Eiffel Tower stands?", "answer": "Paris", "supporting_facts": ["Eiffel Tower", "France"]}
+{"_id": "fixture-02", "question": "What river flows through the city that hosted the 2012 Summer Olympics?", "answer": "River Thames", "supporting_facts": ["2012 Summer Olympics", "London"]}
+{"_id": "fixture-03", "question": "Who wrote the novel that the film Blade Runner is based on?", "answer": "Philip K. Dick", "supporting_facts": ["Blade Runner", "Do Androids Dream of Electric Sheep?"]}
+{"_id": "fixture-04", "question": "In which country was the founder of the Ford Motor Company born?", "answer": "United States", "supporting_facts": ["Ford Motor Company", "Henry Ford"]}
+{"_id": "fixture-05", "question": "Which instrument did the lead singer of Queen primarily play besides singing?", "answer": "piano", "supporting_facts": ["Queen (band)", "Freddie Mercury"]}
+{"_id": "fixture-06", "question": "Are the Golden Gate Bridge and the Brooklyn Bridge in the same state?", "answer": "no", "supporting_facts": ["Golden Gate Bridge", "Brooklyn Bridge"]}
