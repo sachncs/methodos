@@ -143,6 +143,7 @@ class TestPublicApi:
         "RateLimiter",
         "Repository",
         "Solver",
+        "TaskScorer",
         "TenantScopedEvolutionRunner",
         "TokenBudget",
         "VectorIndex",
@@ -198,4 +199,4 @@ class TestPublicApi:
             and is_protocol(member)
         }
         assert sorted(protocols) == self.PROTOCOLS
-        assert len(protocols) == 15
+        assert len(protocols) == 16

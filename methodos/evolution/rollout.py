@@ -21,17 +21,26 @@ class RolloutResult:
     """Outcome of running the agent on a single task.
 
     Attributes:
-        trajectory: The recorded steps and final score.
+        trajectory: The recorded steps and final task score `S_i` in `[0, 1]`.
         success: Whether the environment signalled success.
     """
 
     trajectory: Trajectory
     success: bool
 
+    def __post_init__(self) -> None:
+        """Reject scores outside the paper's `[0, 1]` range.
+
+        Raises:
+            ValueError: If the trajectory score is not a number in `[0, 1]`.
+        """
+        if not 0.0 <= self.trajectory.score <= 1.0:
+            raise ValueError(f"task score must be in [0, 1], got {self.trajectory.score}")
+
     @property
     def score(self) -> float:
-        """Return 1.0 for a success and 0.0 otherwise."""
-        return 1.0 if self.success else 0.0
+        """Return the task score, which may be fractional."""
+        return self.trajectory.score
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,6 +86,33 @@ class ActionExecutor(Protocol):
         ...
 
 
+@runtime_checkable
+class TaskScorer(Protocol):
+    """Strategy for scoring a finished rollout with `S_i in [0, 1]` (paper §3.3)."""
+
+    async def score(self, task: Task, steps: Sequence[tuple[str, str]], success: bool) -> float:
+        """Return the task score of a finished rollout.
+
+        Args:
+            task: The task, including its `expected` outcome.
+            steps: The recorded action/observation pairs.
+            success: Whether the environment signalled success.
+
+        Returns:
+            A score in `[0, 1]`; fractional scores such as token F1 are allowed.
+        """
+        ...
+
+
+class BinaryScorer:
+    """Default scorer: 1.0 when the environment signalled success, else 0.0."""
+
+    async def score(self, task: Task, steps: Sequence[tuple[str, str]], success: bool) -> float:
+        """Return 1.0 for a success and 0.0 otherwise."""
+        del task, steps
+        return 1.0 if success else 0.0
+
+
 class NullActionExecutor:
     """Default executor used when callers only need the loop wiring.
 
@@ -101,6 +137,7 @@ class RolloutRunner:
         guidance_hops: Neighbourhood radius for guidance.
         trajectory_window: Recent steps included in the guidance prompt.
         action_executor: Host environment strategy for executing actions.
+        scorer: Scores each finished rollout in `[0, 1]`.
     """
 
     TERMINATE_SUCCESS: ClassVar[str] = "__methodos_success__"
@@ -112,6 +149,7 @@ class RolloutRunner:
     guidance_hops: int = 2
     trajectory_window: int = 3
     action_executor: ActionExecutor = field(default_factory=NullActionExecutor)
+    scorer: TaskScorer = field(default_factory=BinaryScorer)
 
     async def run(self, graph: ProceduralGraph, task: Task) -> RolloutResult:
         """Run the agent on one task through a fresh `PGAdapter`.
@@ -124,7 +162,10 @@ class RolloutRunner:
             task: Task to solve.
 
         Returns:
-            The trajectory and whether it succeeded.
+            The trajectory with its score and whether it succeeded.
+
+        Raises:
+            ValueError: If the scorer returns a score outside `[0, 1]`.
         """
         adapter = PGAdapter(
             solver=self.solver,
@@ -149,11 +190,17 @@ class RolloutRunner:
                 break
             if observation == self.TERMINATE_FAILURE:
                 break
+        score = await self.scorer.score(task, steps, success)
         result = RolloutResult(
-            trajectory=Trajectory(task=task, steps=tuple(steps), score=1.0 if success else 0.0),
-            success=success,
+            trajectory=Trajectory(task=task, steps=tuple(steps), score=score), success=success
         )
-        logger.debug("rollout_completed", graph_id=graph.id, success=success, step_count=len(steps))
+        logger.debug(
+            "rollout_completed",
+            graph_id=graph.id,
+            success=success,
+            score=score,
+            step_count=len(steps),
+        )
         return result
 
     async def run_all(self, graph: ProceduralGraph, tasks: Sequence[Task]) -> RolloutBatch:
@@ -171,8 +218,10 @@ class RolloutRunner:
 
 __all__ = [
     "ActionExecutor",
+    "BinaryScorer",
     "NullActionExecutor",
     "RolloutBatch",
     "RolloutResult",
     "RolloutRunner",
+    "TaskScorer",
 ]

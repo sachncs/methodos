@@ -19,15 +19,18 @@ from methodos.evolution.memory import Rejection, RejectionMemory
 from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
     ActionExecutor,
+    BinaryScorer,
     NullActionExecutor,
     RolloutBatch,
     RolloutResult,
     RolloutRunner,
+    TaskScorer,
 )
 
 __all__ = [
     "AcceptanceGate",
     "ActionExecutor",
+    "BinaryScorer",
     "EvolutionEngine",
     "EvolutionState",
     "MeanScoreGate",
@@ -43,6 +46,7 @@ __all__ = [
     "RolloutRunner",
     "RoundOutcome",
     "StructuralCheck",
+    "TaskScorer",
     "TraceTail",
     "TrainingStrides",
 ]

@@ -25,9 +25,11 @@ from methodos.evolution.memory import Rejection, RejectionMemory
 from methodos.evolution.refiner import Refiner
 from methodos.evolution.rollout import (
     ActionExecutor,
+    BinaryScorer,
     NullActionExecutor,
     RolloutBatch,
     RolloutRunner,
+    TaskScorer,
 )
 from methodos.llm import LLMClient
 from methodos.storage import EvolutionEvent, Repository, Task, Trajectory
@@ -131,6 +133,7 @@ class EvolutionEngine:
         action_executor: ActionExecutor | None = None,
         gate: AcceptanceGate | None = None,
         train_batch_size: int | None = None,
+        scorer: TaskScorer | None = None,
     ) -> None:
         """Initialize the evolution engine.
 
@@ -149,6 +152,7 @@ class EvolutionEngine:
             gate: Acceptance rule; defaults to the paper's `MeanScoreGate`.
             train_batch_size: Stride `S` of training tasks per round; `None`
                 runs the whole training split every round.
+            scorer: Task scorer in `[0, 1]`; defaults to `BinaryScorer`.
 
         Raises:
             ValueError: If `k_rounds`, `l_max_tokens`, `max_steps` or
@@ -169,6 +173,7 @@ class EvolutionEngine:
             llm=llm,
             max_steps=max_steps,
             action_executor=action_executor or NullActionExecutor(),
+            scorer=scorer or BinaryScorer(),
         )
         self.refiner = Refiner(llm=llm, context_tokens=l_max_tokens)
         self.structure = StructuralCheck(allow_cycles=allow_cycles)

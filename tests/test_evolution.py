@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -16,6 +17,7 @@ from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relat
 from methodos.evolution import (
     AcceptanceGate,
     ActionExecutor,
+    BinaryScorer,
     EvolutionEngine,
     MeanScoreGate,
     NullActionExecutor,
@@ -29,6 +31,7 @@ from methodos.evolution import (
     RolloutRunner,
     RoundOutcome,
     StructuralCheck,
+    TaskScorer,
     TraceTail,
     TrainingStrides,
 )
@@ -66,6 +69,22 @@ class HangingActionExecutor:
         self.started.set()
         await asyncio.Event().wait()
         return ""
+
+
+class StepCountScorer:
+    """Scorer giving partial credit: 1 / number of steps taken."""
+
+    async def score(self, task: Task, steps: Sequence[tuple[str, str]], success: bool) -> float:
+        del task, success
+        return 1.0 / max(1, len(steps))
+
+
+class OutOfRangeScorer:
+    """Scorer returning an invalid score."""
+
+    async def score(self, task: Task, steps: Sequence[tuple[str, str]], success: bool) -> float:
+        del task, steps, success
+        return 1.5
 
 
 class RejectAllGate:
@@ -139,30 +158,46 @@ class EditPayloads:
 class TestRolloutResult:
     """`RolloutResult.score` and `RolloutBatch` aggregation."""
 
-    @pytest.fixture
-    def trajectory(self) -> Trajectory:
-        return Trajectory(task=Task(query="q"), steps=(), score=0.5)
+    @staticmethod
+    def result(score: float, success: bool = True) -> RolloutResult:
+        trajectory = Trajectory(task=Task(query="q"), steps=(), score=score)
+        return RolloutResult(trajectory=trajectory, success=success)
 
-    def test_score_success_is_one(self, trajectory: Trajectory) -> None:
-        assert RolloutResult(trajectory=trajectory, success=True).score == 1.0
+    def test_score_is_the_trajectory_score(self) -> None:
+        assert self.result(0.5).score == 0.5
 
-    def test_score_failure_is_zero(self, trajectory: Trajectory) -> None:
-        assert RolloutResult(trajectory=trajectory, success=False).score == 0.0
+    @pytest.mark.parametrize("score", [-0.1, 1.01, float("nan")])
+    def test_rejects_scores_outside_unit_interval(self, score: float) -> None:
+        with pytest.raises(ValueError, match=r"task score must be in \[0, 1\]"):
+            self.result(score)
 
     def test_mean_score_empty(self) -> None:
         assert RolloutBatch(results=()).mean_score == 0.0
 
-    def test_mean_score_mixed(self, trajectory: Trajectory) -> None:
+    def test_mean_score_mixed(self) -> None:
         batch = RolloutBatch(
-            results=(
-                RolloutResult(trajectory=trajectory, success=True),
-                RolloutResult(trajectory=trajectory, success=False),
-                RolloutResult(trajectory=trajectory, success=True),
-            )
+            results=(self.result(1.0), self.result(0.0, success=False), self.result(1.0))
         )
         assert batch.mean_score == pytest.approx(2 / 3)
         assert batch.scores == [1.0, 0.0, 1.0]
-        assert batch.trajectories == [trajectory, trajectory, trajectory]
+        assert len(batch.trajectories) == 3
+
+    def test_mean_score_fractional(self) -> None:
+        batch = RolloutBatch(results=(self.result(0.25), self.result(0.5)))
+        assert batch.mean_score == pytest.approx(0.375)
+
+
+class TestScorers:
+    """Task scorer strategies."""
+
+    async def test_binary_scorer(self) -> None:
+        scorer = BinaryScorer()
+        assert await scorer.score(Task(query="q"), [], True) == 1.0
+        assert await scorer.score(Task(query="q"), [], False) == 0.0
+
+    def test_scorers_satisfy_protocol(self) -> None:
+        assert isinstance(BinaryScorer(), TaskScorer)
+        assert isinstance(StepCountScorer(), TaskScorer)
 
 
 class TestActionExecutors:
@@ -247,6 +282,28 @@ class TestRolloutRunner:
         )
         assert [trace.task.query for trace in batch.trajectories] == ["first", "second"]
         assert batch.mean_score == 1.0
+
+    async def test_fractional_scores_from_scorer(self) -> None:
+        runner = RolloutRunner(
+            solver=SequenceSolver(actions=["a", "b", "c", "d"]),
+            llm=ScriptedLLM(),
+            max_steps=4,
+            scorer=StepCountScorer(),
+        )
+        result = await runner.run(SampleGraphs.three_node(), Task(query="q"))
+        assert result.score == 0.25
+        assert result.trajectory.score == 0.25
+        assert result.success is False
+
+    async def test_rejects_out_of_range_score(self) -> None:
+        runner = RolloutRunner(
+            solver=StaticSolver(action="a"),
+            llm=ScriptedLLM(),
+            max_steps=1,
+            scorer=OutOfRangeScorer(),
+        )
+        with pytest.raises(ValueError, match="task score must be in"):
+            await runner.run(SampleGraphs.three_node(), Task(query="q"))
 
     def test_terminal_markers_distinct(self) -> None:
         assert RolloutRunner.TERMINATE_SUCCESS != RolloutRunner.TERMINATE_FAILURE
@@ -506,12 +563,23 @@ class TestMeanScoreGate:
 
     @staticmethod
     def batch(*successes: bool) -> RolloutBatch:
-        trajectory = Trajectory(task=Task(query="q"), steps=(), score=0.0)
         return RolloutBatch(
             results=tuple(
-                RolloutResult(trajectory=trajectory, success=success) for success in successes
+                RolloutResult(
+                    trajectory=Trajectory(
+                        task=Task(query="q"), steps=(), score=1.0 if success else 0.0
+                    ),
+                    success=success,
+                )
+                for success in successes
             )
         )
+
+    def test_accepts_fractional_improvement(self) -> None:
+        candidate = RolloutBatch(results=(TestRolloutResult.result(0.75),))
+        incumbent = RolloutBatch(results=(TestRolloutResult.result(0.5),))
+        assert MeanScoreGate().accepts(candidate=candidate, incumbent=incumbent)
+        assert not MeanScoreGate().accepts(candidate=incumbent, incumbent=candidate)
 
     def test_accepts_equal_scores(self) -> None:
         assert MeanScoreGate().accepts(candidate=self.batch(True), incumbent=self.batch(True))
@@ -719,8 +787,13 @@ class TestEvolutionEngineConstruction:
         gate = PairedBootstrapGate(resamples=100)
         assert self.engine(gate=gate).gate is gate
 
+    def test_defaults_to_binary_scorer(self) -> None:
+        assert isinstance(self.engine().runner.scorer, BinaryScorer)
+
     def test_wires_configuration_into_collaborators(self) -> None:
-        engine = self.engine(l_max_tokens=123, max_steps=7, allow_cycles=True)
+        scorer = StepCountScorer()
+        engine = self.engine(l_max_tokens=123, max_steps=7, allow_cycles=True, scorer=scorer)
+        assert engine.runner.scorer is scorer
         assert engine.refiner.context_tokens == 123
         assert engine.runner.max_steps == 7
         assert engine.structure.allow_cycles is True
