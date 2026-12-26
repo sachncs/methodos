@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import importlib.util
 import multiprocessing
 import sqlite3
 from pathlib import Path
@@ -993,12 +994,20 @@ class TestTaskAndTrajectory:
 # ----------------------------------------------------------------------------
 
 
-class TestSqliteVecIndexIfAvailable:
-    """SqliteVecIndex: round-trip upsert + cosine query."""
+class TestSqliteVecIndexValidation:
+    """SqliteVecIndex argument validation that needs no extension."""
 
     def test_requires_positive_dim(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="dim must be positive"):
             SqliteVecIndex(db_path=tmp_path / "vec.db", dim=0)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("sqlite_vec") is None,
+    reason="sqlite-vec is not installed (install methodos[vec])",
+)
+class TestSqliteVecIndexIfAvailable:
+    """SqliteVecIndex: round-trip upsert + cosine query."""
 
     def test_upsert_validates_dim(self, tmp_path: Path) -> None:
         idx = SqliteVecIndex(db_path=tmp_path / "vec.db", dim=4)
