@@ -16,11 +16,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import math
-import os
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Protocol, cast, runtime_checkable
 
@@ -49,19 +47,15 @@ from methodos.jobs import (
 from methodos.llm import (
     LiteLLMClient,
     LLMClient,
-    PostgresTokenBudget,
-    ScopedTokenBudget,
-    SQLiteTokenBudget,
-    TokenPricing,
 )
-from methodos.service.security import ApiKeyAuthenticator, ApiKeyRoles, RequestValidator
+from methodos.service.budgets import ScopedBudgetFactory
+from methodos.service.security import ApiKeyAuthenticator, RequestValidator
+from methodos.service.settings import ServiceSettings, TokenBudgetSettings
 from methodos.storage import (
     GraphAlreadyExistsError,
     GraphRevisionConflictError,
-    PostgresRepository,
     RateLimiter,
     Repository,
-    SQLiteRepository,
     StorageComponent,
     StorageSettings,
 )
@@ -259,114 +253,6 @@ class ErrorResponse(BaseModel):
     request_id: str
 
 
-def _optional_positive_int(name: str) -> int | None:
-    """Parse an optional positive integer environment setting."""
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive integer") from exc
-    if value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return value
-
-
-def _optional_nonnegative_float(name: str) -> float | None:
-    """Parse an optional non-negative decimal environment setting."""
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a non-negative number") from exc
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"{name} must be a non-negative number")
-    return value
-
-
-def _positive_float(name: str, default: float) -> float:
-    """Parse a finite positive decimal environment setting."""
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive number") from exc
-    if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be a positive number")
-    return value
-
-
-def _build_scoped_budget(repo: Repository) -> ScopedTokenBudget | None:
-    """Build durable graph-scoped budgets from explicit deployment settings."""
-    total = _optional_positive_int("METHODOS_TOKEN_BUDGET_TOTAL")
-    maximum_input = _optional_positive_int("METHODOS_TOKEN_BUDGET_INPUT")
-    maximum_cost = _optional_nonnegative_float("METHODOS_TOKEN_BUDGET_COST_USD")
-    input_price = _optional_nonnegative_float("METHODOS_TOKEN_PRICE_INPUT_PER_1K_USD")
-    output_price = _optional_nonnegative_float("METHODOS_TOKEN_PRICE_OUTPUT_PER_1K_USD")
-    if total is None and maximum_input is None:
-        if any(value is not None for value in (maximum_cost, input_price, output_price)):
-            raise ValueError(
-                "METHODOS_TOKEN_BUDGET_TOTAL and METHODOS_TOKEN_BUDGET_INPUT must be set "
-                "when pricing is configured"
-            )
-        return None
-    if total is None or maximum_input is None:
-        raise ValueError(
-            "METHODOS_TOKEN_BUDGET_TOTAL and METHODOS_TOKEN_BUDGET_INPUT must be set together"
-        )
-    pricing: TokenPricing | None = None
-    if any(value is not None for value in (maximum_cost, input_price, output_price)):
-        if maximum_cost is None or input_price is None or output_price is None:
-            raise ValueError(
-                "METHODOS_TOKEN_BUDGET_COST_USD, METHODOS_TOKEN_PRICE_INPUT_PER_1K_USD, "
-                "and METHODOS_TOKEN_PRICE_OUTPUT_PER_1K_USD must be set together"
-            )
-        pricing = TokenPricing(
-            max_total_cost_usd=maximum_cost,
-            input_cost_per_1k_usd=input_price,
-            output_cost_per_1k_usd=output_price,
-        )
-
-    factory: Callable[[str], SQLiteTokenBudget | PostgresTokenBudget]
-    if isinstance(repo, SQLiteRepository):
-
-        def sqlite_factory(scope: str) -> SQLiteTokenBudget:
-            return SQLiteTokenBudget(
-                database_path=repo.db_path,
-                key=f"llm:{scope}",
-                max_total_tokens=total,
-                max_input_tokens=maximum_input,
-                pricing=pricing,
-            )
-
-        factory = sqlite_factory
-
-    elif isinstance(repo, PostgresRepository):
-
-        def postgres_factory(scope: str) -> PostgresTokenBudget:
-            return PostgresTokenBudget(
-                dsn=repo.dsn,
-                key=f"llm:{scope}",
-                max_total_tokens=total,
-                max_input_tokens=maximum_input,
-                pricing=pricing,
-            )
-
-        factory = postgres_factory
-
-    else:
-        raise ValueError(
-            "durable token budgets require PGRAPH_BACKEND=sqlite or postgres; "
-            "filesystem does not provide shared quota enforcement"
-        )
-    return ScopedTokenBudget(factory)
-
-
 # ----------------------------------------------------------------------------
 # App factory
 # ----------------------------------------------------------------------------
@@ -391,7 +277,11 @@ def create_app(
             through `/metrics`.
     """
     backend_repo: Repository = repo if repo is not None else StorageSettings.from_env().open()
-    scoped_budget = _build_scoped_budget(backend_repo) if llm is None else None
+    scoped_budget = (
+        ScopedBudgetFactory.scoped_budget(TokenBudgetSettings.from_env(), backend_repo)
+        if llm is None
+        else None
+    )
     backend_llm: LLMClient = (
         llm
         if llm is not None
@@ -400,55 +290,18 @@ def create_app(
             budget=scoped_budget,
         )
     )
-    configured_api_keys = tuple(
-        key.strip() for key in os.environ.get("METHODOS_API_KEYS", "").split(",") if key.strip()
-    )
-    if not configured_api_keys:
-        legacy_api_key = os.environ.get("METHODOS_API_KEY", "").strip()
-        configured_api_keys = (legacy_api_key,) if legacy_api_key else ()
-    configured_tenant_keys = os.environ.get("METHODOS_TENANT_KEYS", "").strip()
-    tenant_keys: dict[str, str] = {}
-    if configured_tenant_keys:
-        for item in configured_tenant_keys.split(","):
-            try:
-                tenant_id, tenant_key = item.split(":", maxsplit=1)
-            except ValueError as exc:
-                raise ValueError(
-                    "METHODOS_TENANT_KEYS must be comma-separated tenant:key pairs"
-                ) from exc
-            tenant_id = RequestValidator.tenant_id(tenant_id.strip())
-            tenant_key = tenant_key.strip()
-            if not tenant_key:
-                raise ValueError("METHODOS_TENANT_KEYS cannot contain empty keys")
-            if tenant_id in tenant_keys:
-                raise ValueError(f"duplicate tenant id: {tenant_id}")
-            tenant_keys[tenant_id] = tenant_key
-    configured_tenant_id = RequestValidator.tenant_id(
-        os.environ.get("METHODOS_TENANT_ID", "default").strip() or "default"
-    )
-    api_key_roles = ApiKeyRoles.parse(os.environ.get("METHODOS_API_KEY_ROLES", ""))
-    credentials = tuple(tenant_keys.values()) if tenant_keys else configured_api_keys
-    api_key_roles.validate_keys(credentials)
-    runtime_mode = RequestValidator.runtime_mode(
-        os.environ.get("METHODOS_ENV", "development"),
-        authenticated=bool(configured_api_keys or tenant_keys),
-        credentials=credentials,
-        role_keys=api_key_roles.keys(),
-    )
-    RequestValidator.shared_persistence(runtime_mode, backend_repo)
+    settings = ServiceSettings.from_env()
+    RequestValidator.shared_persistence(settings.environment, backend_repo)
     authenticator = ApiKeyAuthenticator(
-        api_keys=configured_api_keys,
-        tenant_keys=tenant_keys,
-        tenant_id=configured_tenant_id,
-        roles=api_key_roles,
+        api_keys=settings.api_keys,
+        tenant_keys=settings.tenant_keys,
+        tenant_id=settings.tenant_id,
+        roles=settings.api_key_roles,
     )
-    configured_rate_limit = int(os.environ.get("METHODOS_RATE_LIMIT_PER_MINUTE", "0"))
-    if configured_rate_limit < 0:
-        raise ValueError("METHODOS_RATE_LIMIT_PER_MINUTE must be non-negative")
-    max_body_bytes = int(os.environ.get("METHODOS_MAX_BODY_BYTES", str(1024 * 1024)))
-    if max_body_bytes <= 0:
-        raise ValueError("METHODOS_MAX_BODY_BYTES must be positive")
-    body_read_timeout = _positive_float("METHODOS_BODY_READ_TIMEOUT_SECONDS", 10.0)
+    tenant_keys = settings.tenant_keys
+    configured_rate_limit = settings.rate_limit_per_minute
+    max_body_bytes = settings.max_body_bytes
+    body_read_timeout = settings.body_read_timeout_seconds
     request_windows: defaultdict[str, deque[float]] = defaultdict(deque)
     shared_rate_limiter = backend_repo if isinstance(backend_repo, RateLimiter) else None
 
@@ -547,19 +400,10 @@ def create_app(
         response.headers["cache-control"] = "no-store"
         return response
 
-    cors_origins = [
-        origin.strip()
-        for origin in os.environ.get("METHODOS_CORS_ORIGINS", "").split(",")
-        if origin.strip()
-    ]
-    validated_cors_origins = RequestValidator.cors_origins(
-        cors_origins,
-        authenticated=bool(configured_api_keys or tenant_keys),
-    )
-    if validated_cors_origins:
+    if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=list(validated_cors_origins),
+            allow_origins=list(settings.cors_origins),
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT"],
             allow_headers=[
@@ -687,7 +531,7 @@ def create_app(
                 HTTP_REQUESTS.labels(request.method, "429").inc()
                 HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
                 return harden_response(limited_response, request_id)
-        if (configured_api_keys or tenant_keys) and not public_path:
+        if authenticator.enabled and not public_path:
             try:
                 tenant_id = authenticator.authenticate(request)
             except HTTPException as exc:

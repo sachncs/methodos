@@ -29,12 +29,11 @@ from methodos.service import (
     GraphCreateRequest,
     GuidanceResponse,
     HealthResponse,
-    _build_scoped_budget,
-    _optional_nonnegative_float,
-    _positive_float,
     create_app,
 )
+from methodos.service.budgets import ScopedBudgetFactory
 from methodos.service.security import ApiKeyRoles, RequestValidator
+from methodos.service.settings import EnvironmentReader, TokenBudgetSettings
 from methodos.storage import (
     FilesystemRepository,
     Repository,
@@ -89,10 +88,10 @@ class TestHealth:
         monkeypatch: pytest.MonkeyPatch,
         value: str,
     ) -> None:
-        monkeypatch.setenv("METHODOS_TEST_FLOAT", value)
+        reader = EnvironmentReader({"METHODOS_TEST_FLOAT": value})
 
         with pytest.raises(ValueError, match="non-negative number"):
-            _optional_nonnegative_float("METHODOS_TEST_FLOAT")
+            reader.optional_nonnegative_float("METHODOS_TEST_FLOAT")
 
     @pytest.mark.parametrize("value", ["not-a-number", "0", "-1", "inf", "nan"])
     def test_rejects_invalid_positive_float(
@@ -100,10 +99,10 @@ class TestHealth:
         monkeypatch: pytest.MonkeyPatch,
         value: str,
     ) -> None:
-        monkeypatch.setenv("METHODOS_TEST_FLOAT", value)
+        reader = EnvironmentReader({"METHODOS_TEST_FLOAT": value})
 
         with pytest.raises(ValueError, match="positive number"):
-            _positive_float("METHODOS_TEST_FLOAT", 1.0)
+            reader.positive_float("METHODOS_TEST_FLOAT", 1.0)
 
     def test_pricing_requires_a_token_budget(
         self,
@@ -113,7 +112,7 @@ class TestHealth:
         monkeypatch.setenv("METHODOS_TOKEN_BUDGET_COST_USD", "1")
 
         with pytest.raises(ValueError, match="must be set when pricing is configured"):
-            _build_scoped_budget(seeded_repo)
+            ScopedBudgetFactory.scoped_budget(TokenBudgetSettings.from_env(), seeded_repo)
 
     def test_pricing_requires_all_price_fields(
         self,
@@ -126,7 +125,7 @@ class TestHealth:
         monkeypatch.setenv("METHODOS_TOKEN_PRICE_INPUT_PER_1K_USD", "0.01")
 
         with pytest.raises(ValueError, match="must be set together"):
-            _build_scoped_budget(seeded_repo)
+            ScopedBudgetFactory.scoped_budget(TokenBudgetSettings.from_env(), seeded_repo)
 
     def test_readiness_returns_ready_when_probe_graph_exists(
         self,
