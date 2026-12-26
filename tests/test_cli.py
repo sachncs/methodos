@@ -260,7 +260,7 @@ class TestServeCommand(CliTestCase):
         result = runner.invoke(cli, ["serve", "--port", "9000"], catch_exceptions=False)
         assert result.exit_code == 0
         assert recorder.calls == [
-            (("methodos.service:app",), {"host": "127.0.0.1", "port": 9000, "reload": False})
+            (("methodos.service.asgi:app",), {"host": "127.0.0.1", "port": 9000, "reload": False})
         ]
 
 

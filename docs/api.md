@@ -421,7 +421,6 @@ The `methodos` hosted service.
 | `SnapshotResponse` | model | `methodos.service.models` | Response returned after an operator creates a guarded snapshot. |
 | `TenantScopedEvolutionRunner` | protocol | `methodos.service.runners` | Runner capability that durably binds jobs and status to a tenant. |
 | `TokenBudgetSettings` | dataclass | `methodos.service.settings` | Optional durable per-scope LLM token budget. |
-| `app` | attribute | `FastAPI` | `FastAPI` instance. |
 
 ### `methodos.service.app`
 
@@ -430,6 +429,14 @@ Assembly of the FastAPI application.
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
 | `ApiApplication` | class | `(*, repo: Repository, llm: LLMClient, settings: ServiceSettings, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | The methodos REST service. |
+
+### `methodos.service.asgi`
+
+ASGI entry point of the hosted service: `uvicorn methodos.service.asgi:app`.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `app` | attribute | `= ApiApplication.from_env().build()` |  |
 
 ### `methodos.service.budgets`
 

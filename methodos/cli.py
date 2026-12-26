@@ -155,7 +155,7 @@ class MethodosCli:
     ) -> None:
         """Start the FastAPI service via uvicorn."""
         logger.debug("cli_serve_started", host=host, port=port, reload=reload)
-        uvicorn.run("methodos.service:app", host=host, port=port, reload=reload)
+        uvicorn.run("methodos.service.asgi:app", host=host, port=port, reload=reload)
 
     def replay(
         self,

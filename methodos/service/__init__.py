@@ -1,10 +1,9 @@
 """The `methodos` hosted service.
 
 `ApiApplication` assembles the FastAPI app from a repository, an LLM client
-and `ServiceSettings`. The module-level `app` is built from environment
-variables at import time for `uvicorn methodos.service:app`; importing this
-module therefore fails closed with `ValueError` when the environment is
-unsafe, for example `METHODOS_ENV=production` without API keys.
+and `ServiceSettings`. Importing this package or its modules has no side
+effects; the ASGI server imports `methodos.service.asgi`, whose module-level
+`app` is built from environment variables (`uvicorn methodos.service.asgi:app`).
 
 Layout:
 - `settings`: `ServiceSettings`, `TokenBudgetSettings`.
@@ -16,6 +15,7 @@ Layout:
 - `models`: HTTP request and response DTOs.
 - `runners`: evolution runner capabilities.
 - `app`: `ApiApplication`.
+- `asgi`: the `app` entry point for ASGI servers.
 """
 
 from __future__ import annotations
@@ -44,8 +44,6 @@ from methodos.service.runners import (
 from methodos.service.security import ApiKeyAuthenticator, ApiKeyRoles, RequestValidator
 from methodos.service.settings import ServiceSettings, TokenBudgetSettings
 
-app = ApiApplication.from_env().build()
-
 __all__ = [
     "ApiApplication",
     "ApiKeyAuthenticator",
@@ -72,5 +70,4 @@ __all__ = [
     "SnapshotResponse",
     "TenantScopedEvolutionRunner",
     "TokenBudgetSettings",
-    "app",
 ]

@@ -79,13 +79,19 @@ source checkout with the `eval` extra; see [Evaluation](evaluation.md).
 
 ```bash
 # Local
-uvicorn methodos.service:app --reload --host 127.0.0.1 --port 8000
+uvicorn methodos.service.asgi:app --reload --host 127.0.0.1 --port 8000
 
 # Docker
 METHODOS_API_KEYS='replace-with-a-long-key' \
 METHODOS_API_KEY_ROLES='replace-with-a-long-key=reader|writer|operator' \
 docker compose -f docker/compose.yml up methodos
 ```
+
+`methodos.service.asgi:app` is the ASGI entry point: importing that module
+configures logging from `METHODOS_LOG_LEVEL` and `METHODOS_LOG_FORMAT`, then
+builds the service from the environment, so a malformed or unsafe
+configuration stops the process before it serves traffic. Importing
+`methodos.service` or any of its other modules has no side effects.
 
 The Compose file defaults to `METHODOS_ENV=production` and fails closed until
 API keys and explicit role mappings are supplied. For an intentionally

@@ -235,7 +235,7 @@ shows them in use.
             One Markdown table row.
         """
         member = self.member(module, name)
-        if member is None or self.is_shadowed(member):
+        if member is None:
             return self.runtime_row(module, name)
         obj = self.target(member)
         defined_in = obj.parent.path if obj.parent is not None else module.path
@@ -254,7 +254,7 @@ shows them in use.
             One Markdown table row.
         """
         member = self.member(module, name)
-        if member is None or self.is_shadowed(member):
+        if member is None:
             return self.runtime_row(module, name)
         obj = self.target(member)
         summary = self.summary(obj) or ""
@@ -264,21 +264,6 @@ shows them in use.
         return self.table_row(
             f"`{name}`", self.kind(obj), f"`{signature}`" if signature else "", summary
         )
-
-    @staticmethod
-    def is_shadowed(member: griffe.Object | griffe.Alias) -> bool:
-        """Whether an exported attribute is hidden by a submodule of the same name.
-
-        `methodos.service.app` is both a submodule and the FastAPI instance
-        the package assigns; griffe reports the submodule.
-
-        Args:
-            member: The member griffe found under the exported name.
-
-        Returns:
-            True when the member is a module.
-        """
-        return not member.is_alias and member.is_module
 
     def runtime_row(self, module: griffe.Module, name: str) -> str:
         """Describe an export griffe cannot see, by importing it.
@@ -845,11 +830,15 @@ class SymbolResolver:
         package: The griffe view of `methodos`, loaded on first use.
         exports: Public class names of every module's `__all__`, loaded on
             first use.
+        ENTRY_MODULES: Modules that build the service when imported; they
+            are read with griffe and never imported.
     """
 
     root: Path
     package: griffe.Module | None = None
     exports: dict[str, list[Any]] | None = None
+
+    ENTRY_MODULES: ClassVar[frozenset[str]] = frozenset({"methodos.service.asgi"})
 
     def griffe_package(self) -> griffe.Module:
         """Return the griffe view of `methodos`, loading it once."""
@@ -867,6 +856,8 @@ class SymbolResolver:
             names: dict[str, list[Any]] = {}
             generator = ApiReferenceGenerator(root=self.root)
             for module in generator.public_modules(self.griffe_package()):
+                if module.path in self.ENTRY_MODULES:
+                    continue
                 runtime = importlib.import_module(module.path)
                 for name in module.exports or []:
                     value = getattr(runtime, str(name), None)
@@ -905,8 +896,36 @@ class SymbolResolver:
         Returns:
             True when the module imports and every attribute exists.
         """
+        for entry_module in self.ENTRY_MODULES:
+            if dotted == entry_module:
+                return True
+            if dotted.startswith(f"{entry_module}."):
+                return self.resolve_entry_point(entry_module, dotted[len(entry_module) + 1 :])
         found = self.import_longest(dotted)
         return found is not None and self.resolve_chain(found[0], found[1])
+
+    def resolve_entry_point(self, module: str, attribute: str) -> bool:
+        """Whether `module:attribute` names a module-level name, read statically.
+
+        Entry modules such as `methodos.service.asgi` build the service when
+        imported, so they are inspected with griffe instead.
+
+        Args:
+            module: Dotted module path, for example `methodos.service.asgi`.
+            attribute: Name assigned at module level, for example `app`.
+
+        Returns:
+            True when the module exists and defines `attribute` as something
+            other than a submodule.
+        """
+        package = self.griffe_package()
+        relative = module.removeprefix(f"{package.path}.")
+        try:
+            target = package if module == package.path else package[relative]
+        except KeyError:
+            return False
+        member = target.members.get(attribute) if isinstance(target, griffe.Module) else None
+        return member is not None and not member.is_module
 
     def resolve_qualified(self, dotted: str) -> bool | None:
         """Whether a name that starts with a public class resolves.
@@ -1188,7 +1207,7 @@ class DocReferenceChecker:
         entry_point = self.ENTRY_POINT.match(span)
         if entry_point:
             module, attribute = entry_point.groups()
-            if not self.resolver.resolve_dotted(f"{module}.{attribute}"):
+            if not self.resolver.resolve_entry_point(module, attribute):
                 return f"{span}: {attribute} not found in {module}"
             return None
         if self.MODULE_NAME.match(span):

@@ -125,7 +125,7 @@ walks through each step, plus the REST service and the CLI.
 ## Service and CLI
 
 ```bash
-uvicorn methodos.service:app --host 127.0.0.1 --port 8000   # REST service
+uvicorn methodos.service.asgi:app --host 127.0.0.1 --port 8000   # REST service
 methodos init --graph-id qa       # create a graph in the configured store
 methodos inspect --graph-id qa    # print a summary
 methodos serve                    # the REST service, via the CLI

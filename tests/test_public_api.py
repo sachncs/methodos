@@ -142,7 +142,6 @@ class TestPublicApi:
             "SnapshotResponse",
             "TenantScopedEvolutionRunner",
             "TokenBudgetSettings",
-            "app",
         ],
         "methodos.storage": [
             "BackupStore",

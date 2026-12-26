@@ -185,14 +185,15 @@ The service reads the same `PGRAPH_*` variables plus `METHODOS_*` settings
 
 ```bash
 export OPENAI_API_KEY=...          # the service's default model is gpt-4o-mini
-uvicorn methodos.service:app --host 127.0.0.1 --port 8000
+uvicorn methodos.service.asgi:app --host 127.0.0.1 --port 8000
 curl -s http://127.0.0.1:8000/health
 ```
 
-Importing `methodos.service` builds the module-level `app` from the
-environment and fails at import time if the configuration is unsafe, for
-example `METHODOS_ENV=production` without API keys. To embed the service or
-test it, build the app yourself with `ApiApplication`:
+`methodos.service.asgi:app` configures logging and builds the app from the
+environment when uvicorn imports it, and fails at startup if the
+configuration is unsafe, for example `METHODOS_ENV=production` without API
+keys. Importing `methodos.service` itself has no side effects. To embed the
+service or test it, build the app yourself with `ApiApplication`:
 
 ```python
 from fastapi.testclient import TestClient

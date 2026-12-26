@@ -58,6 +58,7 @@ The top-level `methodos` package still exports `PGAdapter`, `Solver`,
 |---|---|
 | `methodos.repo.build_repository()` | `StorageSettings.from_env().open()` |
 | `methodos.service.create_app(...)` | `ApiApplication(...).build()` or `ApiApplication.from_env(...).build()` |
+| `uvicorn methodos.service:app` | `uvicorn methodos.service.asgi:app` (importing `methodos.service` no longer builds an app) |
 | `graph.match_node` | `ActionMatcher.match` |
 | `graph.neighborhood` | `NeighborhoodExtractor.extract` |
 | `graph.validate`, `has_cycle`, `has_reachable_terminal`, `has_path_to`, `adjacency`, `infer_terminals` | `GraphAnalyzer` methods |

@@ -104,10 +104,20 @@ class TestCheckerCatchesProblems(DocCheckCase):
     def test_telemetry_names_and_entry_points_resolve(self, tmp_path: Path) -> None:
         document = self.document(
             tmp_path,
-            "`methodos.http.request`, `methodos.storage.load_graph`, `methodos.service:app`, "
+            "`methodos.http.request`, `methodos.storage.load_graph`, `methodos.service.asgi:app`, "
             "`EvolutionState.validation.mean_score`, `methodos/domain/schema.py::Attribute.condition`\n",
         )
         assert self.CHECKER.check_references(document) == []
+
+    def test_missing_entry_points_are_reported_without_importing(self, tmp_path: Path) -> None:
+        document = self.document(
+            tmp_path,
+            "`methodos.service:app` and `methodos.service.asgi:missing` and "
+            "`methodos.service.asgi.missing`\n",
+        )
+        details = [problem.detail for problem in self.CHECKER.check_references(document)]
+        assert len(details) == 3
+        assert details[0].startswith("methodos.service:app")
 
     def test_historical_section_is_not_checked(self, tmp_path: Path) -> None:
         document = self.document(
