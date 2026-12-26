@@ -203,40 +203,32 @@ class SQLiteRepository:
             `(allowed, retry_after_seconds)`.
         """
         now = time.time()
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = conn.execute(
-                    "SELECT window_started, request_count FROM rate_limits WHERE key = ?",
-                    (key,),
-                ).fetchone()
-                if row is None:
-                    window_started = now
-                    request_count = 1
-                    conn.execute(
-                        "INSERT INTO rate_limits (key, window_started, request_count) "
-                        "VALUES (?, ?, ?)",
-                        (key, window_started, request_count),
-                    )
-                elif now - float(row["window_started"]) >= 60:
-                    window_started = now
-                    request_count = 1
-                    conn.execute(
-                        "UPDATE rate_limits SET window_started = ?, request_count = ? "
-                        "WHERE key = ?",
-                        (window_started, request_count, key),
-                    )
-                else:
-                    window_started = float(row["window_started"])
-                    request_count = int(row["request_count"]) + 1
-                    conn.execute(
-                        "UPDATE rate_limits SET request_count = ? WHERE key = ?",
-                        (request_count, key),
-                    )
-                conn.commit()
-            except Exception:  # pragma: no cover - defensive transaction rollback
-                conn.rollback()
-                raise
+        with self.database.transaction() as conn:
+            row = conn.execute(
+                "SELECT window_started, request_count FROM rate_limits WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                window_started = now
+                request_count = 1
+                conn.execute(
+                    "INSERT INTO rate_limits (key, window_started, request_count) VALUES (?, ?, ?)",
+                    (key, window_started, request_count),
+                )
+            elif now - float(row["window_started"]) >= 60:
+                window_started = now
+                request_count = 1
+                conn.execute(
+                    "UPDATE rate_limits SET window_started = ?, request_count = ? WHERE key = ?",
+                    (window_started, request_count, key),
+                )
+            else:
+                window_started = float(row["window_started"])
+                request_count = int(row["request_count"]) + 1
+                conn.execute(
+                    "UPDATE rate_limits SET request_count = ? WHERE key = ?",
+                    (request_count, key),
+                )
         retry_after = max(1, math.ceil(window_started + 60 - now))
         allowed = request_count <= limit
         logger.debug("rate_limit_consumed", key=key, request_count=request_count, allowed=allowed)
@@ -456,32 +448,22 @@ class SQLiteRepository:
             graph: Graph to store; its `revision` is updated in place.
         """
         ts = time.time()
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                existing = conn.execute(
-                    "SELECT body FROM graphs WHERE id = ?", (graph.id,)
-                ).fetchone()
-                if existing is None:
-                    body = graph.model_dump_json()
-                    conn.execute(
-                        "INSERT INTO graphs (id, schema_version, body, updated_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (graph.id, graph.schema_version, body, ts),
-                    )
-                else:
-                    current = ProceduralGraph.model_validate_json(existing[0])
-                    graph.revision = current.revision + 1
-                    body = graph.model_dump_json()
-                    conn.execute(
-                        "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? "
-                        "WHERE id = ?",
-                        (graph.schema_version, body, ts, graph.id),
-                    )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+        with self.database.transaction() as conn:
+            existing = conn.execute("SELECT body FROM graphs WHERE id = ?", (graph.id,)).fetchone()
+            if existing is None:
+                body = graph.model_dump_json()
+                conn.execute(
+                    "INSERT INTO graphs (id, schema_version, body, updated_at) VALUES (?, ?, ?, ?)",
+                    (graph.id, graph.schema_version, body, ts),
+                )
+            else:
+                current = ProceduralGraph.model_validate_json(existing[0])
+                graph.revision = current.revision + 1
+                body = graph.model_dump_json()
+                conn.execute(
+                    "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? WHERE id = ?",
+                    (graph.schema_version, body, ts, graph.id),
+                )
 
     async def save_graph_if_revision(
         self, graph: ProceduralGraph, expected_revision: int
@@ -521,33 +503,27 @@ class SQLiteRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the stored revision differs.
         """
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = conn.execute("SELECT body FROM graphs WHERE id = ?", (graph.id,)).fetchone()
-                if row is None:
-                    raise FileNotFoundError(f"graph {graph.id!r} not found")
-                current = ProceduralGraph.model_validate_json(row[0])
-                if current.revision != expected_revision:
-                    raise GraphRevisionConflictError(
-                        f"graph {graph.id!r} revision changed from {expected_revision} "
-                        f"to {current.revision}"
-                    )
-                updated = graph.model_copy(update={"revision": current.revision + 1})
-                conn.execute(
-                    "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? WHERE id = ?",
-                    (
-                        updated.schema_version,
-                        updated.model_dump_json(),
-                        time.time(),
-                        graph.id,
-                    ),
+        with self.database.transaction() as conn:
+            row = conn.execute("SELECT body FROM graphs WHERE id = ?", (graph.id,)).fetchone()
+            if row is None:
+                raise FileNotFoundError(f"graph {graph.id!r} not found")
+            current = ProceduralGraph.model_validate_json(row[0])
+            if current.revision != expected_revision:
+                raise GraphRevisionConflictError(
+                    f"graph {graph.id!r} revision changed from {expected_revision} "
+                    f"to {current.revision}"
                 )
-                conn.commit()
-                return updated
-            except Exception:
-                conn.rollback()
-                raise
+            updated = graph.model_copy(update={"revision": current.revision + 1})
+            conn.execute(
+                "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? WHERE id = ?",
+                (
+                    updated.schema_version,
+                    updated.model_dump_json(),
+                    time.time(),
+                    graph.id,
+                ),
+            )
+            return updated
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Create a graph atomically without replacing an existing graph.
@@ -572,20 +548,14 @@ class SQLiteRepository:
         """
         body = graph.model_dump_json()
         ts = time.time()
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
+        try:
+            with self.database.transaction() as conn:
                 conn.execute(
                     "INSERT INTO graphs (id, schema_version, body, updated_at) VALUES (?, ?, ?, ?)",
                     (graph.id, graph.schema_version, body, ts),
                 )
-                conn.commit()
-            except sqlite3.IntegrityError as exc:
-                conn.rollback()
-                raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
-            except Exception:
-                conn.rollback()
-                raise
+        except sqlite3.IntegrityError as exc:
+            raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of `graph_id`'s current state.
@@ -647,28 +617,22 @@ class SQLiteRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = conn.execute("SELECT body FROM graphs WHERE id = ?", (graph_id,)).fetchone()
-                if row is None:
-                    raise FileNotFoundError(f"graph {graph_id!r} not found")
-                body = row["body"]
-                if expected_revision is not None:
-                    current = ProceduralGraph.model_validate_json(body)
-                    if current.revision != expected_revision:
-                        raise GraphRevisionConflictError(
-                            f"graph {graph_id!r} revision changed from {expected_revision} "
-                            f"to {current.revision}"
-                        )
-                conn.execute(
-                    "INSERT OR REPLACE INTO snapshots (graph_id, tag, body, ts) VALUES (?, ?, ?, ?)",
-                    (graph_id, tag, body, time.time()),
-                )
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
+        with self.database.transaction() as conn:
+            row = conn.execute("SELECT body FROM graphs WHERE id = ?", (graph_id,)).fetchone()
+            if row is None:
+                raise FileNotFoundError(f"graph {graph_id!r} not found")
+            body = row["body"]
+            if expected_revision is not None:
+                current = ProceduralGraph.model_validate_json(body)
+                if current.revision != expected_revision:
+                    raise GraphRevisionConflictError(
+                        f"graph {graph_id!r} revision changed from {expected_revision} "
+                        f"to {current.revision}"
+                    )
+            conn.execute(
+                "INSERT OR REPLACE INTO snapshots (graph_id, tag, body, ts) VALUES (?, ?, ?, ?)",
+                (graph_id, tag, body, time.time()),
+            )
 
     async def restore_snapshot(
         self,
@@ -716,44 +680,38 @@ class SQLiteRepository:
             FileNotFoundError: If the graph or snapshot does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                current_row = conn.execute(
-                    "SELECT body FROM graphs WHERE id = ?", (graph_id,)
-                ).fetchone()
-                if current_row is None:
-                    raise FileNotFoundError(f"graph {graph_id!r} not found")
-                current_revision = ProceduralGraph.model_validate_json(current_row[0]).revision
-                if expected_revision is not None and current_revision != expected_revision:
-                    raise GraphRevisionConflictError(
-                        f"graph {graph_id!r} revision changed from {expected_revision} "
-                        f"to {current_revision}"
-                    )
-                snapshot_row = conn.execute(
-                    "SELECT body FROM snapshots WHERE graph_id = ? AND tag = ?",
-                    (graph_id, tag),
-                ).fetchone()
-                if snapshot_row is None:
-                    raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
-                snapshot = ProceduralGraph.model_validate_json(snapshot_row[0])
-                restored = snapshot.model_copy(
-                    update={"id": graph_id, "revision": current_revision + 1}
+        with self.database.transaction() as conn:
+            current_row = conn.execute(
+                "SELECT body FROM graphs WHERE id = ?", (graph_id,)
+            ).fetchone()
+            if current_row is None:
+                raise FileNotFoundError(f"graph {graph_id!r} not found")
+            current_revision = ProceduralGraph.model_validate_json(current_row[0]).revision
+            if expected_revision is not None and current_revision != expected_revision:
+                raise GraphRevisionConflictError(
+                    f"graph {graph_id!r} revision changed from {expected_revision} "
+                    f"to {current_revision}"
                 )
-                conn.execute(
-                    "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? WHERE id = ?",
-                    (
-                        restored.schema_version,
-                        restored.model_dump_json(),
-                        time.time(),
-                        graph_id,
-                    ),
-                )
-                conn.commit()
-                return restored
-            except Exception:
-                conn.rollback()
-                raise
+            snapshot_row = conn.execute(
+                "SELECT body FROM snapshots WHERE graph_id = ? AND tag = ?",
+                (graph_id, tag),
+            ).fetchone()
+            if snapshot_row is None:
+                raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
+            snapshot = ProceduralGraph.model_validate_json(snapshot_row[0])
+            restored = snapshot.model_copy(
+                update={"id": graph_id, "revision": current_revision + 1}
+            )
+            conn.execute(
+                "UPDATE graphs SET schema_version = ?, body = ?, updated_at = ? WHERE id = ?",
+                (
+                    restored.schema_version,
+                    restored.model_dump_json(),
+                    time.time(),
+                    graph_id,
+                ),
+            )
+            return restored
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append `trajectory` to `graph_id`'s `split` log.

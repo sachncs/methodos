@@ -18,7 +18,7 @@ import structlog
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.migrations import Migration, MigrationRunner
-from methodos.storage.backends import PostgresPool
+from methodos.storage.backends import ASYNCPG, PostgresPool
 from methodos.storage.contracts import (
     EvolutionEvent,
     GraphAlreadyExistsError,
@@ -256,10 +256,8 @@ class PostgresRepository:
                     graph.model_dump_json(),
                     time.time(),
                 )
-        except Exception as exc:
-            if exc.__class__.__name__ == "UniqueViolationError":
-                raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
-            raise
+        except ASYNCPG.load().exceptions.UniqueViolationError as exc:
+            raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
         logger.debug("graph_created", graph_id=graph.id, revision=graph.revision)
 
     async def snapshot(self, graph_id: str, tag: str) -> None:

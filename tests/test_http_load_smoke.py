@@ -23,11 +23,13 @@ class StatusHandler:
 
 
 class ExplodingHandler:
-    """`httpx.MockTransport` handler raising a non-HTTP error."""
+    """`httpx.MockTransport` handler raising a configurable error."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
-        del request
-        raise RuntimeError("transport exploded")
+        raise self.error
 
 
 class TestPercentile:
@@ -93,13 +95,13 @@ class TestExecute:
         assert "failed=0" in output
         assert "rounds=" in output
 
-    def test_counts_unexpected_transport_failures(self, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_counts_transport_failures(self, capsys: pytest.CaptureFixture[str]) -> None:
         check = HttpLoadSmoke(
             url="https://example.test/health",
             requests=2,
             concurrency=1,
             timeout=1,
-            transport=httpx.MockTransport(ExplodingHandler()),
+            transport=httpx.MockTransport(ExplodingHandler(httpx.ConnectError("transport down"))),
         )
 
         result = asyncio.run(check.execute())
@@ -107,7 +109,19 @@ class TestExecute:
         assert result == 1
         captured = capsys.readouterr()
         assert "failed=2" in captured.out
-        assert "RuntimeError: transport exploded" in captured.err
+        assert "ConnectError: transport down" in captured.err
+
+    def test_probe_defects_abort_the_check(self) -> None:
+        check = HttpLoadSmoke(
+            url="https://example.test/health",
+            requests=1,
+            concurrency=1,
+            timeout=1,
+            transport=httpx.MockTransport(ExplodingHandler(RuntimeError("probe bug"))),
+        )
+
+        with pytest.raises(RuntimeError, match="probe bug"):
+            asyncio.run(check.execute())
 
     def test_run_wraps_execute(self, capsys: pytest.CaptureFixture[str]) -> None:
         check = HttpLoadSmoke(

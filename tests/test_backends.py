@@ -74,6 +74,24 @@ class TestSqliteDatabase:
             assert connection.execute("SELECT version FROM schema_meta").fetchone()[0] == 1
             assert SqliteDatabase.column_names(connection, "notes") == {"body"}
 
+    def test_transaction_commits_on_success(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        database.apply_schema(["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"])
+        with database.transaction() as connection:
+            assert connection.in_transaction
+            connection.execute("INSERT INTO items (id) VALUES ('kept')")
+        with database.connect() as connection:
+            assert [row["id"] for row in connection.execute("SELECT id FROM items")] == ["kept"]
+
+    def test_transaction_rolls_back_when_the_block_raises(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        database.apply_schema(["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"])
+        with pytest.raises(LookupError, match="abort"), database.transaction() as connection:
+            connection.execute("INSERT INTO items (id) VALUES ('discarded')")
+            raise LookupError("abort")
+        with database.connect() as connection:
+            assert connection.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+
     def test_statements_split_script(self) -> None:
         assert SqliteDatabase.statements(" A ;\n; B;") == ("A", "B")
 

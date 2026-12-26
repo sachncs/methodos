@@ -157,11 +157,7 @@ class LiteLLMClient:
                 with llm_tracer.start_as_current_span("methodos.llm.attempt") as span:
                     span.set_attribute("methodos.llm.model", self.model)
                     span.set_attribute("methodos.llm.attempt", attempt + 1)
-                    try:
-                        response = await litellm.acompletion(**kwargs)
-                    except Exception as exc:
-                        span.record_exception(exc)
-                        raise
+                    response = await litellm.acompletion(**kwargs)
                 content = response["choices"][0]["message"]["content"]
                 if not isinstance(content, str):
                     raise LLMError(
@@ -177,7 +173,16 @@ class LiteLLMClient:
             except Exception as exc:
                 LLM_ATTEMPTS.labels(self.model, "failed").inc()
                 last_exc = exc
-                retryable = self.retry_policy.is_retryable(exc)
+                if not self.retry_policy.is_retryable(exc):
+                    logger.exception(
+                        "llm_attempt_failed",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        total_attempts=total_attempts,
+                        error_type=type(exc).__name__,
+                        retryable=False,
+                    )
+                    raise LLMError(f"non-retryable LLM call failure for {self.model}") from exc
                 logger.warning(
                     "llm_attempt_failed",
                     model=self.model,
@@ -185,10 +190,8 @@ class LiteLLMClient:
                     total_attempts=total_attempts,
                     error_type=type(exc).__name__,
                     error=str(exc),
-                    retryable=retryable,
+                    retryable=True,
                 )
-                if not retryable:
-                    raise LLMError(f"non-retryable LLM call failure for {self.model}") from exc
                 await self.circuit_breaker.record_failure_async()
                 if self.retry_policy.should_wait(attempt):
                     delay = self.retry_policy.delay(exc, attempt)

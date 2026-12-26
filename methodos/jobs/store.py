@@ -321,92 +321,85 @@ class SQLiteEvolutionJobStore:
         fingerprint = request.fingerprint()
         storage_key = request.storage_key()
         now = time.time()
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                if storage_key is not None:
-                    row = connection.execute(
-                        "SELECT * FROM evolution_jobs WHERE idempotency_key = ?",
-                        (storage_key,),
-                    ).fetchone()
-                    if row is not None:
-                        if row["request_fingerprint"] != fingerprint:
-                            logger.warning(
-                                "evolution_job_idempotency_conflict",
-                                job_id=row["job_id"],
-                                tenant_id=request.tenant_id,
-                            )
-                            raise JobIdempotencyConflictError(
-                                "idempotency key was used for a different request"
-                            )
-                        connection.commit()
-                        logger.info(
-                            "evolution_job_deduplicated",
+        with self.database.transaction() as connection:
+            if storage_key is not None:
+                row = connection.execute(
+                    "SELECT * FROM evolution_jobs WHERE idempotency_key = ?",
+                    (storage_key,),
+                ).fetchone()
+                if row is not None:
+                    if row["request_fingerprint"] != fingerprint:
+                        logger.warning(
+                            "evolution_job_idempotency_conflict",
                             job_id=row["job_id"],
                             tenant_id=request.tenant_id,
                         )
-                        return self.record(row)
-                if request.max_active_jobs is not None:
-                    active = connection.execute(
-                        "SELECT COUNT(*) FROM evolution_jobs "
-                        "WHERE status IN ('queued', 'running') AND tenant_id IS ?",
-                        (request.tenant_id,),
-                    ).fetchone()
-                    if active is None or int(active[0]) >= request.max_active_jobs:
-                        logger.warning(
-                            "evolution_job_quota_exceeded",
-                            scope="tenant",
-                            tenant_id=request.tenant_id,
+                        raise JobIdempotencyConflictError(
+                            "idempotency key was used for a different request"
                         )
-                        raise JobQuotaExceededError("active evolution-job quota exceeded")
-                if request.max_active_jobs_per_graph is not None:
-                    active = connection.execute(
-                        "SELECT COUNT(*) FROM evolution_jobs "
-                        "WHERE status IN ('queued', 'running') AND graph_id = ? "
-                        "AND tenant_id IS ?",
-                        (request.graph_id, request.tenant_id),
-                    ).fetchone()
-                    if active is None or int(active[0]) >= request.max_active_jobs_per_graph:
-                        logger.warning(
-                            "evolution_job_quota_exceeded",
-                            scope="graph",
-                            graph_id=request.graph_id,
-                            tenant_id=request.tenant_id,
-                        )
-                        raise JobQuotaExceededError("active evolution-job quota for graph exceeded")
-                job_id = str(uuid.uuid4())
-                connection.execute(
-                    "INSERT INTO evolution_jobs "
-                    "(job_id, graph_id, k_rounds, status, detail, idempotency_key, "
-                    "request_fingerprint, created_at, updated_at, attempt_count, "
-                    "lease_expires_at, lease_token, tenant_id) "
-                    "VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?, 0, NULL, NULL, ?)",
-                    (
-                        job_id,
-                        request.graph_id,
-                        request.k_rounds,
-                        storage_key,
-                        fingerprint,
-                        now,
-                        now,
-                        request.tenant_id,
-                    ),
-                )
-                row = connection.execute(
-                    "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
+                    logger.info(
+                        "evolution_job_deduplicated",
+                        job_id=row["job_id"],
+                        tenant_id=request.tenant_id,
+                    )
+                    return self.record(row)
+            if request.max_active_jobs is not None:
+                active = connection.execute(
+                    "SELECT COUNT(*) FROM evolution_jobs "
+                    "WHERE status IN ('queued', 'running') AND tenant_id IS ?",
+                    (request.tenant_id,),
                 ).fetchone()
-                connection.commit()
-                assert row is not None
-                logger.info(
-                    "evolution_job_created",
-                    job_id=job_id,
-                    graph_id=request.graph_id,
-                    tenant_id=request.tenant_id,
-                )
-                return self.record(row)
-            except Exception:  # pragma: no cover - defensive transaction rollback
-                connection.rollback()
-                raise
+                if active is None or int(active[0]) >= request.max_active_jobs:
+                    logger.warning(
+                        "evolution_job_quota_exceeded",
+                        scope="tenant",
+                        tenant_id=request.tenant_id,
+                    )
+                    raise JobQuotaExceededError("active evolution-job quota exceeded")
+            if request.max_active_jobs_per_graph is not None:
+                active = connection.execute(
+                    "SELECT COUNT(*) FROM evolution_jobs "
+                    "WHERE status IN ('queued', 'running') AND graph_id = ? "
+                    "AND tenant_id IS ?",
+                    (request.graph_id, request.tenant_id),
+                ).fetchone()
+                if active is None or int(active[0]) >= request.max_active_jobs_per_graph:
+                    logger.warning(
+                        "evolution_job_quota_exceeded",
+                        scope="graph",
+                        graph_id=request.graph_id,
+                        tenant_id=request.tenant_id,
+                    )
+                    raise JobQuotaExceededError("active evolution-job quota for graph exceeded")
+            job_id = str(uuid.uuid4())
+            connection.execute(
+                "INSERT INTO evolution_jobs "
+                "(job_id, graph_id, k_rounds, status, detail, idempotency_key, "
+                "request_fingerprint, created_at, updated_at, attempt_count, "
+                "lease_expires_at, lease_token, tenant_id) "
+                "VALUES (?, ?, ?, 'queued', NULL, ?, ?, ?, ?, 0, NULL, NULL, ?)",
+                (
+                    job_id,
+                    request.graph_id,
+                    request.k_rounds,
+                    storage_key,
+                    fingerprint,
+                    now,
+                    now,
+                    request.tenant_id,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            assert row is not None
+            logger.info(
+                "evolution_job_created",
+                job_id=job_id,
+                graph_id=request.graph_id,
+                tenant_id=request.tenant_id,
+            )
+            return self.record(row)
 
     async def get(self, job_id: str) -> EvolutionJob | None:
         """Return a durable job record without holding a connection open.
@@ -510,37 +503,31 @@ class SQLiteEvolutionJobStore:
             JobLeaseLostError: If `lease_token` no longer owns the job.
             JobNotFoundError: If the job does not exist.
         """
-        with self.database.connect() as connection:
+        with self.database.transaction() as connection:
             now = time.time()
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                if lease_token is None:
-                    cursor = connection.execute(
-                        "UPDATE evolution_jobs SET status = ?, detail = ?, updated_at = ?, "
-                        "lease_expires_at = NULL, lease_token = NULL WHERE job_id = ?",
-                        (status, detail, now, job_id),
-                    )
-                else:
-                    cursor = connection.execute(
-                        "UPDATE evolution_jobs SET status = ?, detail = ?, updated_at = ?, "
-                        "lease_expires_at = NULL, lease_token = NULL "
-                        "WHERE job_id = ? AND status = 'running' AND lease_token = ?",
-                        (status, detail, now, job_id, lease_token),
-                    )
-                if cursor.rowcount != 1:
-                    if lease_token is not None:
-                        logger.warning("evolution_job_lease_lost", job_id=job_id)
-                        raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
-                    raise JobNotFoundError(f"evolution job {job_id!r} not found")
-                row = connection.execute(
-                    "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
-                ).fetchone()
-                connection.commit()
-                assert row is not None
-                return self.record(row)
-            except Exception:
-                connection.rollback()
-                raise
+            if lease_token is None:
+                cursor = connection.execute(
+                    "UPDATE evolution_jobs SET status = ?, detail = ?, updated_at = ?, "
+                    "lease_expires_at = NULL, lease_token = NULL WHERE job_id = ?",
+                    (status, detail, now, job_id),
+                )
+            else:
+                cursor = connection.execute(
+                    "UPDATE evolution_jobs SET status = ?, detail = ?, updated_at = ?, "
+                    "lease_expires_at = NULL, lease_token = NULL "
+                    "WHERE job_id = ? AND status = 'running' AND lease_token = ?",
+                    (status, detail, now, job_id, lease_token),
+                )
+            if cursor.rowcount != 1:
+                if lease_token is not None:
+                    logger.warning("evolution_job_lease_lost", job_id=job_id)
+                    raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
+                raise JobNotFoundError(f"evolution job {job_id!r} not found")
+            row = connection.execute(
+                "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            assert row is not None
+            return self.record(row)
 
     async def renew_lease(
         self, job_id: str, lease_token: str, *, lease_seconds: float
@@ -621,37 +608,30 @@ class SQLiteEvolutionJobStore:
         Returns:
             The claimed job, or `None` when no job is queued.
         """
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = connection.execute(
-                    "SELECT * FROM evolution_jobs WHERE status = 'queued' "
-                    "ORDER BY created_at ASC, job_id ASC LIMIT 1"
-                ).fetchone()
-                if row is None:
-                    connection.commit()
-                    return None
-                lease_token = str(uuid.uuid4())
-                connection.execute(
-                    "UPDATE evolution_jobs SET status = 'running', updated_at = ?, "
-                    "attempt_count = attempt_count + 1, lease_expires_at = ?, lease_token = ? "
-                    "WHERE job_id = ? AND status = 'queued'",
-                    (time.time(), time.time() + lease_seconds, lease_token, row["job_id"]),
-                )
-                claimed = connection.execute(
-                    "SELECT * FROM evolution_jobs WHERE job_id = ?", (row["job_id"],)
-                ).fetchone()
-                connection.commit()
-                assert claimed is not None
-                logger.info(
-                    "evolution_job_claimed",
-                    job_id=claimed["job_id"],
-                    attempt_count=claimed["attempt_count"],
-                )
-                return self.record(claimed)
-            except Exception:
-                connection.rollback()
-                raise
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT * FROM evolution_jobs WHERE status = 'queued' "
+                "ORDER BY created_at ASC, job_id ASC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            lease_token = str(uuid.uuid4())
+            connection.execute(
+                "UPDATE evolution_jobs SET status = 'running', updated_at = ?, "
+                "attempt_count = attempt_count + 1, lease_expires_at = ?, lease_token = ? "
+                "WHERE job_id = ? AND status = 'queued'",
+                (time.time(), time.time() + lease_seconds, lease_token, row["job_id"]),
+            )
+            claimed = connection.execute(
+                "SELECT * FROM evolution_jobs WHERE job_id = ?", (row["job_id"],)
+            ).fetchone()
+            assert claimed is not None
+            logger.info(
+                "evolution_job_claimed",
+                job_id=claimed["job_id"],
+                attempt_count=claimed["attempt_count"],
+            )
+            return self.record(claimed)
 
     async def recover_expired(self, *, max_attempts: int) -> int:
         """Requeue expired jobs or mark them failed after `max_attempts`.

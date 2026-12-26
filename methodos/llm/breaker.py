@@ -184,39 +184,32 @@ class SQLiteCircuitBreaker:
             True when the call may proceed.
         """
         now = time.time()
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = connection.execute(
-                    "SELECT failure_count, opened_at, probe_until "
-                    "FROM circuit_breakers WHERE key = ?",
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT failure_count, opened_at, probe_until FROM circuit_breakers WHERE key = ?",
+                (self.key,),
+            ).fetchone()
+            if row is None:
+                connection.execute(
+                    "INSERT INTO circuit_breakers "
+                    "(key, failure_count, opened_at, probe_until) VALUES (?, 0, NULL, NULL)",
                     (self.key,),
-                ).fetchone()
-                if row is None:
-                    connection.execute(
-                        "INSERT INTO circuit_breakers "
-                        "(key, failure_count, opened_at, probe_until) VALUES (?, 0, NULL, NULL)",
-                        (self.key,),
-                    )
-                    allowed = True
-                elif row[1] is None:
-                    allowed = True
-                elif now - float(row[1]) < self.recovery_seconds or (
-                    row[2] is not None and now < float(row[2])
-                ):
-                    allowed = False
-                else:
-                    connection.execute(
-                        "UPDATE circuit_breakers SET probe_until = ? WHERE key = ?",
-                        (now + self.recovery_seconds, self.key),
-                    )
-                    logger.info("circuit_breaker_probe_allowed", backend="sqlite", key=self.key)
-                    allowed = True
-                connection.commit()
-                return allowed
-            except Exception:  # pragma: no cover - defensive transaction rollback
-                connection.rollback()
-                raise
+                )
+                allowed = True
+            elif row[1] is None:
+                allowed = True
+            elif now - float(row[1]) < self.recovery_seconds or (
+                row[2] is not None and now < float(row[2])
+            ):
+                allowed = False
+            else:
+                connection.execute(
+                    "UPDATE circuit_breakers SET probe_until = ? WHERE key = ?",
+                    (now + self.recovery_seconds, self.key),
+                )
+                logger.info("circuit_breaker_probe_allowed", backend="sqlite", key=self.key)
+                allowed = True
+            return allowed
 
     def record_success_blocking(self) -> None:
         """Persist a closed, reset circuit on the calling thread."""
@@ -233,34 +226,28 @@ class SQLiteCircuitBreaker:
     def record_failure_blocking(self) -> None:
         """Run the record-failure transaction on the calling thread."""
         now = time.time()
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = connection.execute(
-                    "SELECT failure_count FROM circuit_breakers WHERE key = ?",
-                    (self.key,),
-                ).fetchone()
-                failures = (0 if row is None else int(row[0])) + 1
-                opened_at = now if failures >= self.failure_threshold else None
-                connection.execute(
-                    "INSERT INTO circuit_breakers "
-                    "(key, failure_count, opened_at, probe_until) VALUES (?, ?, ?, NULL) "
-                    "ON CONFLICT(key) DO UPDATE SET failure_count = excluded.failure_count, "
-                    "opened_at = excluded.opened_at, probe_until = NULL",
-                    (self.key, failures, opened_at),
-                )
-                connection.commit()
-                if opened_at is not None:
-                    logger.warning(
-                        "circuit_breaker_opened",
-                        backend="sqlite",
-                        key=self.key,
-                        failure_count=failures,
-                        failure_threshold=self.failure_threshold,
-                    )
-            except Exception:  # pragma: no cover - defensive transaction rollback
-                connection.rollback()
-                raise
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT failure_count FROM circuit_breakers WHERE key = ?",
+                (self.key,),
+            ).fetchone()
+            failures = (0 if row is None else int(row[0])) + 1
+            opened_at = now if failures >= self.failure_threshold else None
+            connection.execute(
+                "INSERT INTO circuit_breakers "
+                "(key, failure_count, opened_at, probe_until) VALUES (?, ?, ?, NULL) "
+                "ON CONFLICT(key) DO UPDATE SET failure_count = excluded.failure_count, "
+                "opened_at = excluded.opened_at, probe_until = NULL",
+                (self.key, failures, opened_at),
+            )
+        if opened_at is not None:
+            logger.warning(
+                "circuit_breaker_opened",
+                backend="sqlite",
+                key=self.key,
+                failure_count=failures,
+                failure_threshold=self.failure_threshold,
+            )
 
 
 class PostgresCircuitBreaker:

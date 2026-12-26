@@ -347,40 +347,34 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
             system=system, user=user, output_tokens=output_tokens
         )
         requested = input_tokens + output_tokens
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = connection.execute(
-                    "SELECT consumed_tokens, consumed_cost_usd FROM token_budgets WHERE key = ?",
-                    (self.key,),
-                ).fetchone()
-                consumed = 0 if row is None else int(row[0])
-                consumed_cost = 0.0 if row is None else float(row[1])
-                total = consumed + requested
-                if total > self.limits.max_total_tokens:
-                    raise BudgetExceededError(
-                        "LLM cumulative token budget exceeded: "
-                        f"{total} > {self.limits.max_total_tokens}"
-                    )
-                total_cost = consumed_cost + self.limits.cost(
-                    input_tokens=input_tokens, output_tokens=output_tokens
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "SELECT consumed_tokens, consumed_cost_usd FROM token_budgets WHERE key = ?",
+                (self.key,),
+            ).fetchone()
+            consumed = 0 if row is None else int(row[0])
+            consumed_cost = 0.0 if row is None else float(row[1])
+            total = consumed + requested
+            if total > self.limits.max_total_tokens:
+                raise BudgetExceededError(
+                    "LLM cumulative token budget exceeded: "
+                    f"{total} > {self.limits.max_total_tokens}"
                 )
-                if total_cost > self.limits.max_cost_usd:
-                    raise BudgetExceededError(
-                        f"LLM cumulative cost budget exceeded: {total_cost:.8f} > "
-                        f"{self.limits.max_cost_usd:.8f} USD"
-                    )
-                connection.execute(
-                    "INSERT INTO token_budgets (key, consumed_tokens, consumed_cost_usd) "
-                    "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-                    "consumed_tokens = excluded.consumed_tokens, "
-                    "consumed_cost_usd = excluded.consumed_cost_usd",
-                    (self.key, total, total_cost),
+            total_cost = consumed_cost + self.limits.cost(
+                input_tokens=input_tokens, output_tokens=output_tokens
+            )
+            if total_cost > self.limits.max_cost_usd:
+                raise BudgetExceededError(
+                    f"LLM cumulative cost budget exceeded: {total_cost:.8f} > "
+                    f"{self.limits.max_cost_usd:.8f} USD"
                 )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
+            connection.execute(
+                "INSERT INTO token_budgets (key, consumed_tokens, consumed_cost_usd) "
+                "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "consumed_tokens = excluded.consumed_tokens, "
+                "consumed_cost_usd = excluded.consumed_cost_usd",
+                (self.key, total, total_cost),
+            )
         self.consumed_tokens = total
         self.consumed_cost_usd = total_cost
         logger.debug(

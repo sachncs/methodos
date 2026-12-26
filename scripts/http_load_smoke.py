@@ -124,7 +124,12 @@ class HttpLoadSmoke:
         semaphore: asyncio.Semaphore,
         samples: LoadSamples,
     ) -> None:
-        """Issue one bounded request and record its latency or failure."""
+        """Issue one bounded request and record its latency or failure.
+
+        httpx reports every transport, timeout and protocol failure as an
+        `httpx.HTTPError`, so only those count as failed requests; any other
+        exception is a defect in the probe itself and aborts the check.
+        """
         async with semaphore:
             started = time.perf_counter()
             try:
@@ -134,8 +139,6 @@ class HttpLoadSmoke:
                 if response.status_code != 200:
                     samples.failures.append(f"HTTP {response.status_code}: {response.text[:120]}")
             except httpx.HTTPError as exc:
-                samples.failures.append(f"{type(exc).__name__}: {exc}")
-            except Exception as exc:
                 samples.failures.append(f"{type(exc).__name__}: {exc}")
 
     def keep_going(self, completed_rounds: int, started_soak: float) -> bool:

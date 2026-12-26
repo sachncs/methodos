@@ -7,7 +7,8 @@ queries:
 
 - `OptionalDependency`: loads an optional extra (`asyncpg`, `sqlite_vec`) and
   explains which `methodos[extra]` to install when it is missing.
-- `SqliteDatabase`: opens short-lived, contention-safe SQLite connections and
+- `SqliteDatabase`: opens short-lived, contention-safe SQLite connections,
+  runs immediate write transactions that commit or roll back as one unit, and
   applies idempotent schema statements and additive column migrations.
 - `PostgresPool`: lazily opens one asyncpg pool, applies schema statements and
   versioned migrations once, and closes itself if that setup fails.
@@ -18,7 +19,8 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -104,6 +106,26 @@ class SqliteDatabase:
             self.extension.load().load(connection)
             connection.enable_load_extension(False)
         return connection
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Hold one `BEGIN IMMEDIATE` transaction on a fresh connection.
+
+        The transaction commits when the block exits normally and rolls back
+        when it raises (including cancellation), and the connection is always
+        closed afterwards.
+
+        Yields:
+            The connection running the transaction.
+        """
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+            except BaseException:
+                connection.rollback()
+                raise
+            connection.commit()
 
     def apply_schema(
         self,
