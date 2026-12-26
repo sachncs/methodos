@@ -26,7 +26,6 @@ from methodos.service.errors import ErrorResponder
 from methodos.service.middleware import BufferedReceive, RequestHardeningMiddleware
 from methodos.service.models import (
     ErrorResponse,
-    EvolutionJobStatus,
     EvolveRequest,
     EvolveResponse,
     GraphCreateRequest,
@@ -54,7 +53,6 @@ __all__ = [
     "BufferedReceive",
     "ErrorResponder",
     "ErrorResponse",
-    "EvolutionJobStatus",
     "EvolutionRoutes",
     "EvolutionRunner",
     "EvolveRequest",

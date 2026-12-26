@@ -15,10 +15,11 @@ from methodos.domain.schema import Node, ProceduralGraph
 from methodos.jobs import (
     EvolutionJob,
     EvolutionJobCounts,
+    EvolutionJobStatus,
     JobIdempotencyConflictError,
     SQLiteEvolutionJobStore,
 )
-from methodos.service import ApiApplication, EvolutionJobStatus
+from methodos.service import ApiApplication
 from methodos.storage import SQLiteRepository
 from tests.conftest import ScriptedLLM
 

@@ -69,15 +69,6 @@ class SnapshotResponse(BaseModel):
     revision: int = Field(ge=0)
 
 
-class EvolutionJobStatus(BaseModel):
-    """Public status returned while an evolution job is being processed."""
-
-    model_config = ConfigDict(extra="forbid")
-    job_id: str = Field(min_length=1, max_length=128, pattern=RequestValidator.GRAPH_ID_PATTERN)
-    status: str = Field(min_length=1, max_length=32)
-    detail: str | None = None
-
-
 class HealthResponse(BaseModel):
     """Response body for `GET /health`."""
 

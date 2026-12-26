@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-from methodos.jobs.models import EvolutionJob
+from methodos.jobs.models import EvolutionJobStatus
 from methodos.jobs.store import JobStore
-
-if TYPE_CHECKING:
-    from methodos.service import EvolutionJobStatus
 
 
 class StoreBackedEvolutionRunner:
@@ -164,7 +159,7 @@ class StoreBackedEvolutionRunner:
         )
 
     async def status(self, job_id: str) -> EvolutionJobStatus | None:
-        """Adapt a durable record to the service's public status DTO.
+        """Return the public status of a durable job.
 
         Args:
             job_id: Identifier of the job.
@@ -172,7 +167,8 @@ class StoreBackedEvolutionRunner:
         Returns:
             The public status, or `None` when the job is unknown.
         """
-        return self.public_status(await self.store.get(job_id))
+        job = await self.store.get(job_id)
+        return None if job is None else EvolutionJobStatus.from_job(job)
 
     async def status_for_tenant(self, *, tenant_id: str, job_id: str) -> EvolutionJobStatus | None:
         """Return status only when the durable job belongs to `tenant_id`.
@@ -187,22 +183,4 @@ class StoreBackedEvolutionRunner:
         job = await self.store.get(job_id)
         if job is None or job.tenant_id != tenant_id:
             return None
-        return self.public_status(job)
-
-    @staticmethod
-    def public_status(job: EvolutionJob | None) -> EvolutionJobStatus | None:
-        """Convert a durable record into the service's public status DTO.
-
-        The service module imports this package, so the DTO is imported lazily.
-
-        Args:
-            job: The durable record, or `None`.
-
-        Returns:
-            The public status, or `None` when `job` is `None`.
-        """
-        from methodos.service import EvolutionJobStatus
-
-        if job is None:
-            return None
-        return EvolutionJobStatus(job_id=job.job_id, status=job.status, detail=job.detail)
+        return EvolutionJobStatus.from_job(job)

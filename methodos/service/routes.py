@@ -18,6 +18,7 @@ from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import GuidanceGenerator
 from methodos.jobs import (
+    EvolutionJobStatus,
     EvolutionJobWorker,
     JobIdempotencyConflictError,
     JobQuotaExceededError,
@@ -26,7 +27,6 @@ from methodos.jobs import (
 from methodos.llm import LLMClient
 from methodos.service.metrics import EVOLUTION_JOBS, EVOLUTION_WORKER
 from methodos.service.models import (
-    EvolutionJobStatus,
     EvolveRequest,
     EvolveResponse,
     GraphCreateRequest,

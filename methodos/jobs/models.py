@@ -5,6 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from methodos.storage.contracts import StorageComponent
+
 JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
 
 
@@ -89,6 +93,29 @@ class EvolutionWorkerHealth:
     last_heartbeat: float | None
     consecutive_errors: int
     last_error: str | None
+
+
+class EvolutionJobStatus(BaseModel):
+    """Public status returned while an evolution job is being processed."""
+
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(
+        min_length=1, max_length=128, pattern=f"^{StorageComponent.PATTERN.pattern}$"
+    )
+    status: str = Field(min_length=1, max_length=32)
+    detail: str | None = None
+
+    @classmethod
+    def from_job(cls, job: EvolutionJob) -> EvolutionJobStatus:
+        """Project a durable job record onto its public status.
+
+        Args:
+            job: The durable record.
+
+        Returns:
+            The job's identifier, status and latest detail.
+        """
+        return cls(job_id=job.job_id, status=job.status, detail=job.detail)
 
 
 class JobIdempotencyConflictError(RuntimeError):

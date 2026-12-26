@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from methodos.service.models import EvolutionJobStatus
+from methodos.jobs.models import EvolutionJobStatus
 
 
 @runtime_checkable
