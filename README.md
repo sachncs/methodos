@@ -19,6 +19,8 @@ See [Citing](#citing) and [docs/paper-mapping.md](docs/paper-mapping.md).
 ## At a glance
 
 ```python
+import asyncio
+
 from methodos import (
     Node,
     Edge,
@@ -81,9 +83,8 @@ adapter = PGAdapter(
 
 trajectory: list[tuple[str, str]] = []
 for _ in range(3):
-    action = await adapter.step(
-        query="What is the capital of France?",
-        trajectory=trajectory,
+    action = asyncio.run(
+        adapter.step(query="What is the capital of France?", trajectory=trajectory)
     )
     trajectory.append((action, "(host provides observation)"))
 ```

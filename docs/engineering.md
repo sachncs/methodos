@@ -113,6 +113,7 @@ its configuration as constructor arguments.
 | REST contract, CLI output and persisted formats | Golden snapshots in `tests/golden/` (syrupy) |
 | Metrics used by alerts and dashboards | `tests/test_metrics_contract.py` |
 | Log events | `tests/test_log_events.py` |
+| Docs match the code: symbols, paths, links, paper-labelled scores, runnable samples, generated API page | `tests/docs/test_doc_references.py` and `uv run python scripts/doc_reference_check.py check` |
 | Lint, format, docstrings | `ruff check`, `ruff format --check` (Google pydocstyle) |
 | Types | `mypy --strict` over `methodos`, `tests`, `scripts`, `eval/hotpotqa` and `examples` |
 | Coverage | `pytest --cov-fail-under=95` with branch coverage, Postgres included |

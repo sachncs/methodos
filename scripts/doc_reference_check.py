@@ -4,7 +4,9 @@ Subcommands:
 
 - `generate`: write `docs/api.md` from the package's `__all__` lists (read
   with griffe) and the service's OpenAPI document.
-- `check`: verify that `docs/api.md` is current.
+- `check`: verify that `docs/api.md` is current, and that every symbol,
+  path and link in the docs resolves and every Python sample runs
+  (`DocReferenceChecker`).
 
 Run from the repository root:
 
@@ -15,22 +17,43 @@ Run from the repository root:
 from __future__ import annotations
 
 import argparse
+import ast
+import contextlib
+import dataclasses
 import importlib
+import inspect
+import io
+import json
+import os
+import re
 import sys
 import tempfile
+import typing
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest import mock
 
 import griffe
+import litellm
 
 from methodos.llm import LiteLLMClient
 from methodos.service.app import ApiApplication
 from methodos.service.settings import ServiceSettings
 from methodos.storage import FilesystemRepository
 
-__all__ = ["ApiReferenceGenerator", "DocCommand"]
+__all__ = [
+    "ApiReferenceGenerator",
+    "CodeSample",
+    "DocCommand",
+    "DocProblem",
+    "DocReferenceChecker",
+    "MarkdownDocument",
+    "MarkdownLine",
+    "ScriptedCompletion",
+    "SymbolResolver",
+]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -570,6 +593,780 @@ shows them in use.
         return self.output_path.is_file() and self.output_path.read_text() == self.render()
 
 
+@dataclass(frozen=True, slots=True)
+class DocProblem:
+    """One broken reference, link or sample in a document.
+
+    Attributes:
+        path: Document path relative to the repository root.
+        line: One-based line number.
+        rule: Short rule name, for example `symbol` or `link`.
+        detail: What is wrong.
+    """
+
+    path: str
+    line: int
+    rule: str
+    detail: str
+
+    def render(self) -> str:
+        """Return a `path:line rule detail` string."""
+        return f"{self.path}:{self.line} {self.rule} {self.detail}"
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownLine:
+    """One prose line of a document, outside fenced code blocks.
+
+    Attributes:
+        number: One-based line number.
+        text: The line.
+        heading: Text of the nearest heading above the line.
+        paragraph: The blank-line-delimited block the line belongs to.
+        historical: Whether a `<!-- doc-test: historical -->` comment above
+            it, under the same heading, marks names that no longer exist.
+    """
+
+    number: int
+    text: str
+    heading: str
+    paragraph: str = ""
+    historical: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CodeSample:
+    """One fenced Python code block.
+
+    Attributes:
+        line: One-based line number of the opening fence.
+        source: The code.
+        skipped: Whether a `<!-- doc-test: skip ... -->` comment precedes it.
+    """
+
+    line: int
+    source: str
+    skipped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownDocument:
+    """A Markdown file split into prose lines and code samples.
+
+    Attributes:
+        path: Absolute path of the file.
+        relative: Path relative to the repository root.
+        lines: Prose lines outside code fences and HTML comments.
+        samples: Fenced Python code blocks.
+    """
+
+    path: Path
+    relative: str
+    lines: tuple[MarkdownLine, ...]
+    samples: tuple[CodeSample, ...]
+
+    FENCE: ClassVar[re.Pattern[str]] = re.compile(r"^\s*(```|~~~)\s*([\w+-]*)")
+    HEADING: ClassVar[re.Pattern[str]] = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
+    SKIP_MARKER: ClassVar[str] = "<!-- doc-test: skip"
+    HISTORICAL_MARKER: ClassVar[str] = "<!-- doc-test: historical"
+
+    @classmethod
+    def parse(cls, path: Path, root: Path) -> MarkdownDocument:
+        """Read and split a Markdown file.
+
+        Args:
+            path: Absolute path of the file.
+            root: Repository root.
+
+        Returns:
+            The parsed document.
+        """
+        lines: list[MarkdownLine] = []
+        samples: list[CodeSample] = []
+        heading = ""
+        fence: str | None = None
+        language = ""
+        body: list[str] = []
+        start = 0
+        previous = ""
+        in_comment = False
+        historical = False
+        for number, text in enumerate(path.read_text().splitlines(), start=1):
+            match = cls.FENCE.match(text)
+            if fence is not None:
+                if match and match.group(1) == fence and not match.group(2):
+                    if language in {"python", "py"}:
+                        skipped = previous.strip().startswith(cls.SKIP_MARKER)
+                        samples.append(CodeSample(start, "\n".join(body) + "\n", skipped))
+                    fence = None
+                    previous = ""
+                else:
+                    body.append(text)
+                continue
+            if match:
+                fence, language, body, start = match.group(1), match.group(2).lower(), [], number
+                continue
+            if in_comment or text.lstrip().startswith("<!--"):
+                in_comment = "-->" not in text
+                historical = historical or text.strip().startswith(cls.HISTORICAL_MARKER)
+                if text.strip():
+                    previous = text
+                continue
+            heading_match = cls.HEADING.match(text)
+            if heading_match:
+                heading = heading_match.group(1)
+                historical = False
+            lines.append(MarkdownLine(number, text, heading, historical=historical))
+            if text.strip():
+                previous = text
+        return cls(
+            path=path,
+            relative=path.relative_to(root).as_posix(),
+            lines=cls.with_paragraphs(lines),
+            samples=tuple(samples),
+        )
+
+    @staticmethod
+    def with_paragraphs(lines: Sequence[MarkdownLine]) -> tuple[MarkdownLine, ...]:
+        """Attach to each line the text of its blank-line-delimited block.
+
+        Args:
+            lines: Prose lines in order.
+
+        Returns:
+            The lines with `paragraph` set.
+        """
+        blocks: list[list[MarkdownLine]] = [[]]
+        for line in lines:
+            if line.text.strip():
+                blocks[-1].append(line)
+            elif blocks[-1]:
+                blocks.append([])
+        result: list[MarkdownLine] = []
+        for block in blocks:
+            text = " ".join(line.text for line in block)
+            result.extend(dataclasses.replace(line, paragraph=text) for line in block)
+        return tuple(result)
+
+    def slugs(self) -> set[str]:
+        """Return the GitHub-style anchors of every heading.
+
+        Returns:
+            Heading slugs, with `-1`, `-2` suffixes for repeated headings.
+        """
+        seen: dict[str, int] = {}
+        slugs: set[str] = set()
+        for line in self.lines:
+            match = self.HEADING.match(line.text)
+            if not match:
+                continue
+            text = re.sub(r"[`*_\[\]()]", "", match.group(1)).strip().lower()
+            slug = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+            count = seen.get(slug, 0)
+            seen[slug] = count + 1
+            slugs.add(slug if count == 0 else f"{slug}-{count}")
+        return slugs
+
+
+class ScriptedCompletion:
+    """Network-free stand-in for `litellm.acompletion` used by doc samples.
+
+    Refiner prompts get a fixed edit proposal that adds a `verify` step
+    between `search` and `answer`; every other prompt gets a short guidance
+    paragraph. Responses have the OpenAI shape `LiteLLMClient` reads.
+
+    Attributes:
+        calls: Number of completions served.
+        REFINER_MARKER: Text that identifies a refiner prompt.
+        GUIDANCE: Reply to guidance prompts.
+    """
+
+    REFINER_MARKER: ClassVar[str] = "Propose a JSON array of edits."
+    GUIDANCE: ClassVar[str] = "Search for focused evidence first, then answer briefly."
+    ATTRIBUTE: ClassVar[dict[str, str | None]] = {
+        "condition": None,
+        "guidance": "check the candidate answer against the evidence",
+        "pitfalls": "do not search again once the evidence agrees",
+    }
+
+    def __init__(self) -> None:
+        """Start with no calls served."""
+        self.calls = 0
+
+    def refiner_reply(self) -> str:
+        """Return the scripted edit proposal as JSON."""
+        edges = [("search", "verify"), ("verify", "answer")]
+        edits: list[dict[str, Any]] = [
+            {"kind": "add_node", "node": {"id": "verify", "description": "check the answer"}}
+        ]
+        edits.extend(
+            {
+                "kind": "add_edge",
+                "edge": {
+                    "src": src,
+                    "dst": dst,
+                    "relation": "leads_to",
+                    "attribute": self.ATTRIBUTE,
+                },
+            }
+            for src, dst in edges
+        )
+        return json.dumps(edits)
+
+    async def __call__(self, **kwargs: Any) -> dict[str, Any]:
+        """Return a completion for the request.
+
+        Args:
+            kwargs: The `litellm.acompletion` keyword arguments.
+
+        Returns:
+            An OpenAI-shaped completion response.
+        """
+        self.calls += 1
+        prompt = str(kwargs["messages"][-1]["content"])
+        content = self.refiner_reply() if self.REFINER_MARKER in prompt else self.GUIDANCE
+        return {
+            "choices": [{"message": {"content": content}}],
+            "usage": {"prompt_tokens": len(prompt) // 4, "completion_tokens": len(content) // 4},
+        }
+
+
+@dataclass(slots=True)
+class SymbolResolver:
+    """Resolves dotted names from the docs against the importable code.
+
+    Runtime attributes are tried first. Dataclass and Pydantic fields follow
+    their annotated type, and attributes assigned in `__init__` are found with
+    griffe, so `PGAdapter.guidance_hops` and `EvolutionState.validation.mean_score`
+    both resolve.
+
+    Attributes:
+        root: Repository root.
+        package: The griffe view of `methodos`, loaded on first use.
+        exports: Public class names of every module's `__all__`, loaded on
+            first use.
+    """
+
+    root: Path
+    package: griffe.Module | None = None
+    exports: dict[str, list[Any]] | None = None
+
+    def griffe_package(self) -> griffe.Module:
+        """Return the griffe view of `methodos`, loading it once."""
+        if self.package is None:
+            self.package = ApiReferenceGenerator(root=self.root).load()
+        return self.package
+
+    def public_names(self) -> dict[str, list[Any]]:
+        """Return every public class or callable by name, loading it once.
+
+        Returns:
+            Name to the distinct objects exported under it.
+        """
+        if self.exports is None:
+            names: dict[str, list[Any]] = {}
+            generator = ApiReferenceGenerator(root=self.root)
+            for module in generator.public_modules(self.griffe_package()):
+                runtime = importlib.import_module(module.path)
+                for name in module.exports or []:
+                    value = getattr(runtime, str(name), None)
+                    if inspect.isclass(value) and all(
+                        value is not v for v in names.get(str(name), [])
+                    ):
+                        names.setdefault(str(name), []).append(value)
+            self.exports = names
+        return self.exports
+
+    def import_longest(self, dotted: str) -> tuple[Any, list[str]] | None:
+        """Import the longest module prefix of a dotted name.
+
+        Args:
+            dotted: For example `methodos.storage.StorageSettings.open`.
+
+        Returns:
+            The module and the remaining attribute names, or `None` when not
+            even the first component imports.
+        """
+        parts = dotted.split(".")
+        for size in range(len(parts), 0, -1):
+            try:
+                module = importlib.import_module(".".join(parts[:size]))
+            except ImportError:
+                continue
+            return module, parts[size:]
+        return None
+
+    def resolve_dotted(self, dotted: str) -> bool:
+        """Whether a fully qualified dotted name resolves.
+
+        Args:
+            dotted: A name such as `methodos.adapter.PGAdapter.step`.
+
+        Returns:
+            True when the module imports and every attribute exists.
+        """
+        found = self.import_longest(dotted)
+        return found is not None and self.resolve_chain(found[0], found[1])
+
+    def resolve_qualified(self, dotted: str) -> bool | None:
+        """Whether a name that starts with a public class resolves.
+
+        Args:
+            dotted: A name such as `PGAdapter.locate`.
+
+        Returns:
+            True or False, or `None` when the first component is not a
+            public methodos class (the name is not checked).
+        """
+        head, *rest = dotted.split(".")
+        candidates = self.public_names().get(head)
+        if not candidates:
+            return None
+        return any(self.resolve_chain(candidate, rest) for candidate in candidates)
+
+    def resolve_chain(self, obj: Any, attributes: Sequence[str]) -> bool:
+        """Follow attribute names from `obj`.
+
+        Args:
+            obj: Module, class or other object to start from.
+            attributes: Attribute names, outermost first.
+
+        Returns:
+            True when every attribute exists.
+        """
+        current = obj
+        for index, name in enumerate(attributes):
+            if inspect.isclass(current):
+                hinted = self.field_type(current, name)
+                if hinted is not None:
+                    if hinted is inspect.Parameter.empty:
+                        return True
+                    current = hinted
+                    continue
+            if hasattr(current, name):
+                current = getattr(current, name)
+                if isinstance(current, property):
+                    returned = self.hints(current.fget).get("return")
+                    if not inspect.isclass(returned):
+                        return index == len(attributes) - 1
+                    current = returned
+                continue
+            return inspect.isclass(current) and self.has_instance_attribute(current, name)
+        return True
+
+    @staticmethod
+    def hints(obj: Any) -> dict[str, Any]:
+        """Return evaluated type hints, or none when they cannot be evaluated.
+
+        Args:
+            obj: A class or function.
+
+        Returns:
+            The hints.
+        """
+        try:
+            return typing.get_type_hints(obj)
+        except (NameError, TypeError, AttributeError):
+            return {}
+
+    def field_type(self, cls: type, name: str) -> Any:
+        """Return the annotated class of a dataclass or Pydantic field.
+
+        Args:
+            cls: A class.
+            name: A field name.
+
+        Returns:
+            The field's class, `inspect.Parameter.empty` for a field whose
+            type is not a plain class, or `None` when `name` is no field.
+        """
+        model_fields = getattr(cls, "model_fields", None)
+        is_field = name in (model_fields or {}) or (
+            dataclasses.is_dataclass(cls) and name in {f.name for f in dataclasses.fields(cls)}
+        )
+        if not is_field:
+            return None
+        hinted = self.hints(cls).get(name)
+        return hinted if inspect.isclass(hinted) else inspect.Parameter.empty
+
+    def has_instance_attribute(self, cls: type, name: str) -> bool:
+        """Whether griffe sees `name` assigned on instances of `cls`.
+
+        Args:
+            cls: A methodos class.
+            name: An attribute name.
+
+        Returns:
+            True when the class or a base assigns `self.<name>`.
+        """
+        path = f"{cls.__module__}.{cls.__qualname__}"
+        if not path.startswith("methodos."):
+            return False
+        try:
+            griffe_class = self.griffe_package()[path.removeprefix("methodos.")]
+        except KeyError:
+            return False
+        return isinstance(griffe_class, griffe.Class) and name in griffe_class.all_members
+
+    def keywords_accepted(self, dotted: str, keywords: Sequence[str]) -> list[str]:
+        """Return the keywords a callable named in the docs does not accept.
+
+        Args:
+            dotted: A public class or method, such as `PGAdapter` or
+                `GraphAnalyzer.validate`.
+            keywords: Keyword argument names used in the docs.
+
+        Returns:
+            The unknown keywords; empty when all are accepted or the callable
+            cannot be found.
+        """
+        head, *rest = dotted.split(".")
+        for candidate in self.public_names().get(head, []):
+            target = candidate
+            for name in rest:
+                target = getattr(target, name, None)
+            if target is None or not callable(target):
+                continue
+            try:
+                parameters = inspect.signature(target).parameters
+            except (TypeError, ValueError):
+                return []
+            if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+                return []
+            return [keyword for keyword in keywords if keyword not in parameters]
+        return []
+
+
+@dataclass(slots=True)
+class DocReferenceChecker:
+    """Checks that documentation matches the code.
+
+    For README.md, CONTRIBUTING.md, docs/*.md and the site-only guides it
+    checks that:
+
+    - every backticked `methodos.*` name, `tests.*`/`scripts.*` module,
+      `path.py::Name` reference and `PublicClass.attribute` name resolves,
+      and keyword arguments in `PublicClass(name=...)` exist;
+    - every relative link points to an existing file and heading;
+    - every repository path in backticks exists;
+    - every decimal score sits in a section or line that says it is from
+      the paper;
+    - every Python code block runs, in a temporary directory with
+      `litellm.acompletion` replaced by `ScriptedCompletion`, unless a
+      `<!-- doc-test: skip reason -->` comment precedes it.
+
+    Attributes:
+        root: Repository root.
+        resolver: Resolves dotted names.
+        DOCUMENTS: Glob patterns of the checked documents.
+    """
+
+    root: Path
+    resolver: SymbolResolver = dataclasses.field(init=False)
+
+    DOCUMENTS: ClassVar[tuple[str, ...]] = (
+        "README.md",
+        "CONTRIBUTING.md",
+        "docs/*.md",
+        "site/src/guides/*.md",
+    )
+    INLINE_CODE: ClassVar[re.Pattern[str]] = re.compile(r"`([^`\n]+)`")
+    LINK: ClassVar[re.Pattern[str]] = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+    MODULE_NAME: ClassVar[re.Pattern[str]] = re.compile(r"^(methodos|tests|scripts)(\.\w+)+$")
+    ENTRY_POINT: ClassVar[re.Pattern[str]] = re.compile(r"^(methodos(?:\.\w+)*):([A-Za-z_]\w*)$")
+    PATH_SYMBOL: ClassVar[re.Pattern[str]] = re.compile(r"^([\w/.-]+\.py)::([\w.]+)$")
+    QUALIFIED: ClassVar[re.Pattern[str]] = re.compile(r"^([A-Z]\w*(?:\.\w+)*)(?:\((.*)\))?$")
+    KEYWORD: ClassVar[re.Pattern[str]] = re.compile(r"(?:^|[(,]\s*)(\w+)=")
+    REPO_PATH: ClassVar[re.Pattern[str]] = re.compile(
+        r"^(?:methodos|eval|scripts|examples|tests|docs|docker|site|\.github)/[\w./-]*$"
+    )
+    GENERATED_PATHS: ClassVar[tuple[str, ...]] = ("eval/results",)
+    SCORE: ClassVar[re.Pattern[str]] = re.compile(r"(?<![\w.])\d{2}\.\d{1,2}(?![\w%.])")
+    SAMPLE_ENVIRONMENT: ClassVar[dict[str, str]] = {
+        "PGRAPH_BACKEND": "sqlite",
+        "METHODOS_ENV": "development",
+    }
+
+    def __post_init__(self) -> None:
+        """Create the resolver."""
+        self.resolver = SymbolResolver(root=self.root)
+
+    def documents(self) -> list[Path]:
+        """Return the checked documents, sorted.
+
+        Returns:
+            Absolute paths.
+        """
+        found = {path for pattern in self.DOCUMENTS for path in self.root.glob(pattern)}
+        return sorted(found)
+
+    def document_ids(self) -> list[str]:
+        """Return the checked documents as repository-relative POSIX paths.
+
+        Returns:
+            Paths in the order of `documents()`.
+        """
+        return [path.relative_to(self.root).as_posix() for path in self.documents()]
+
+    def parse(self, path: Path) -> MarkdownDocument:
+        """Parse a document.
+
+        Args:
+            path: Absolute path.
+
+        Returns:
+            The parsed document.
+        """
+        return MarkdownDocument.parse(path, self.root)
+
+    def telemetry_names(self) -> tuple[set[str], tuple[str, ...]]:
+        """Collect `methodos.*` string literals used as span and attribute names.
+
+        Returns:
+            The literal names and the prefixes of f-string names such as
+            `methodos.storage.<operation>`.
+        """
+        names: set[str] = set()
+        prefixes: list[str] = []
+        for source in sorted((self.root / "methodos").rglob("*.py")):
+            for node in ast.walk(ast.parse(source.read_text())):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if node.value.startswith("methodos."):
+                        names.add(node.value)
+                elif isinstance(node, ast.JoinedStr) and node.values:
+                    first = node.values[0]
+                    if (
+                        isinstance(first, ast.Constant)
+                        and isinstance(first.value, str)
+                        and first.value.startswith("methodos.")
+                    ):
+                        prefixes.append(first.value)
+        return names, tuple(prefixes)
+
+    def check_references(self, document: MarkdownDocument) -> list[DocProblem]:
+        """Check backticked names and repository paths.
+
+        Args:
+            document: The parsed document.
+
+        Returns:
+            One problem per name that does not resolve.
+        """
+        problems: list[DocProblem] = []
+        names, prefixes = self.telemetry_names()
+        for line in document.lines:
+            if line.historical:
+                continue
+            for span in self.INLINE_CODE.findall(line.text):
+                detail = self.reference_problem(span.strip(), names, prefixes)
+                if detail is not None:
+                    problems.append(DocProblem(document.relative, line.number, "symbol", detail))
+        return problems
+
+    def reference_problem(
+        self, span: str, telemetry: set[str], prefixes: tuple[str, ...]
+    ) -> str | None:
+        """Return why an inline-code span is a broken reference, if it is one.
+
+        Args:
+            span: The span text.
+            telemetry: Known span and attribute names.
+            prefixes: Known span-name prefixes.
+
+        Returns:
+            A description of the problem, or `None`.
+        """
+        path_symbol = self.PATH_SYMBOL.match(span)
+        if path_symbol:
+            source, qualified = path_symbol.groups()
+            if not (self.root / source).is_file():
+                return f"{span}: {source} does not exist"
+            module = source.removesuffix(".py").replace("/", ".")
+            if not self.resolver.resolve_dotted(f"{module}.{qualified}"):
+                return f"{span}: {qualified} not found in {module}"
+            return None
+        entry_point = self.ENTRY_POINT.match(span)
+        if entry_point:
+            module, attribute = entry_point.groups()
+            if not self.resolver.resolve_dotted(f"{module}.{attribute}"):
+                return f"{span}: {attribute} not found in {module}"
+            return None
+        if self.MODULE_NAME.match(span):
+            if self.resolver.resolve_dotted(span) or span in telemetry:
+                return None
+            if span.startswith(prefixes) and re.fullmatch(r"[\w.]+", span):
+                return None
+            return f"{span}: does not resolve"
+        if self.REPO_PATH.match(span):
+            path = span.rstrip("/")
+            if (self.root / path).exists() or path.startswith(self.GENERATED_PATHS):
+                return None
+            return f"{span}: path does not exist"
+        qualified = self.QUALIFIED.match(span)
+        if qualified and ("." in qualified.group(1) or qualified.group(2) is not None):
+            name, arguments = qualified.groups()
+            resolved = self.resolver.resolve_qualified(name) if "." in name else None
+            if resolved is False:
+                return f"{span}: {name} does not resolve"
+            if arguments:
+                unknown = self.resolver.keywords_accepted(name, self.KEYWORD.findall(arguments))
+                if unknown:
+                    return f"{span}: {name} takes no keyword {', '.join(unknown)}"
+        return None
+
+    def check_links(self, document: MarkdownDocument) -> list[DocProblem]:
+        """Check relative links and their heading anchors.
+
+        Links in the site-only guides resolve against `docs/`, as the site
+        renders them.
+
+        Args:
+            document: The parsed document.
+
+        Returns:
+            One problem per broken link.
+        """
+        problems: list[DocProblem] = []
+        base = document.path.parent
+        if document.relative.startswith("site/src/guides/"):
+            base = self.root / "docs"
+        for line in document.lines:
+            for target in self.LINK.findall(line.text):
+                detail = self.link_problem(document, base, target)
+                if detail is not None:
+                    problems.append(DocProblem(document.relative, line.number, "link", detail))
+        return problems
+
+    def link_problem(self, document: MarkdownDocument, base: Path, target: str) -> str | None:
+        """Return why a link target is broken, if it is.
+
+        Args:
+            document: The document that contains the link.
+            base: Directory relative links resolve against.
+            target: The link target.
+
+        Returns:
+            A description of the problem, or `None`.
+        """
+        if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.IGNORECASE) or target.startswith("//"):
+            return None
+        path_part, _, anchor = target.partition("#")
+        linked = document if not path_part else None
+        if path_part:
+            resolved = (base / path_part).resolve()
+            if not resolved.exists():
+                return f"{target}: {path_part} does not exist"
+            if resolved.suffix == ".md":
+                linked = MarkdownDocument.parse(resolved, resolved.parent)
+        if anchor and linked is not None and anchor not in linked.slugs():
+            return f"{target}: no heading #{anchor}"
+        return None
+
+    def check_scores(self, document: MarkdownDocument) -> list[DocProblem]:
+        """Check that decimal scores are labelled as paper-reported.
+
+        A number such as `66.30` must be in a paragraph, table or section
+        whose text or heading mentions the paper; methodos publishes no evaluation numbers of its
+        own until `eval/results/` has them.
+
+        Args:
+            document: The parsed document.
+
+        Returns:
+            One problem per unlabelled score.
+        """
+        problems: list[DocProblem] = []
+        for line in document.lines:
+            score = self.SCORE.search(self.INLINE_CODE.sub("", line.text))
+            if score is None:
+                continue
+            context = f"{line.paragraph} {line.heading}".lower()
+            if "paper" in context:
+                continue
+            problems.append(
+                DocProblem(
+                    document.relative,
+                    line.number,
+                    "score",
+                    f"unlabelled score {score.group()}: say it is paper-reported",
+                )
+            )
+        return problems
+
+    @contextlib.contextmanager
+    def sample_sandbox(self, directory: Path) -> Iterator[ScriptedCompletion]:
+        """Run doc samples in `directory` with a scripted LLM provider.
+
+        Args:
+            directory: Empty working directory; `PGRAPH_HOME` points inside it.
+
+        Yields:
+            The scripted provider.
+        """
+        completion = ScriptedCompletion()
+        environment = {**self.SAMPLE_ENVIRONMENT, "PGRAPH_HOME": str(directory / "home")}
+        with (
+            mock.patch.dict(os.environ, environment),
+            mock.patch.object(litellm, "acompletion", completion),
+            contextlib.chdir(directory),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            yield completion
+
+    def run_samples(self, document: MarkdownDocument, directory: Path) -> list[DocProblem]:
+        """Execute a document's Python samples in order in one namespace.
+
+        Args:
+            document: The parsed document.
+            directory: Empty working directory for the samples.
+
+        Returns:
+            One problem for the first sample that raises; later samples
+            usually depend on it and are not run.
+        """
+        namespace: dict[str, Any] = {"__name__": "__doc_sample__"}
+        with self.sample_sandbox(directory):
+            for sample in document.samples:
+                if sample.skipped:
+                    continue
+                try:
+                    code = compile(sample.source, f"{document.relative}:{sample.line}", "exec")
+                    exec(code, namespace)
+                except Exception as exc:
+                    detail = f"sample raised {type(exc).__name__}: {exc}"
+                    return [DocProblem(document.relative, sample.line, "sample", detail)]
+        return []
+
+    def check(self, document: MarkdownDocument) -> list[DocProblem]:
+        """Run every static check on one document.
+
+        Args:
+            document: The parsed document.
+
+        Returns:
+            The problems found.
+        """
+        return [
+            *self.check_references(document),
+            *self.check_links(document),
+            *self.check_scores(document),
+        ]
+
+    def check_all(self) -> list[DocProblem]:
+        """Run every check, including the samples, on every document.
+
+        Returns:
+            The problems found.
+        """
+        problems: list[DocProblem] = []
+        for path in self.documents():
+            document = self.parse(path)
+            problems.extend(self.check(document))
+            with tempfile.TemporaryDirectory(prefix="methodos-doc-sample-") as directory:
+                problems.extend(self.run_samples(document, Path(directory)))
+        return problems
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DocCommand:
     """Command-line entry point.
@@ -598,7 +1395,9 @@ class DocCommand:
         parser.add_argument("--root", type=Path, default=cls.ROOT, help="Repository root.")
         subcommands = parser.add_subparsers(dest="action", required=True)
         subcommands.add_parser("generate", help="Write docs/api.md.")
-        subcommands.add_parser("check", help="Fail when docs/api.md is out of date.")
+        subcommands.add_parser(
+            "check", help="Check docs/api.md is current and every doc reference and sample."
+        )
         arguments = parser.parse_args(argv)
         return cls(action=arguments.action, root=arguments.root.resolve())
 
@@ -612,14 +1411,21 @@ class DocCommand:
         if self.action == "generate":
             sys.stdout.write(f"wrote {generator.write()}\n")
             return 0
+        status = 0
         if not generator.is_current():
             sys.stderr.write(
                 f"{generator.OUTPUT} is out of date; run "
                 "`uv run python scripts/doc_reference_check.py generate`\n"
             )
-            return 1
-        sys.stdout.write(f"{generator.OUTPUT} is current\n")
-        return 0
+            status = 1
+        problems = DocReferenceChecker(root=self.root).check_all()
+        for problem in problems:
+            sys.stderr.write(problem.render() + "\n")
+        if problems:
+            status = 1
+        else:
+            sys.stdout.write("documentation references, links and samples are valid\n")
+        return status
 
 
 if __name__ == "__main__":

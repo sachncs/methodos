@@ -34,6 +34,7 @@ is lower.
 | Code conventions | `tests/conventions/test_code_conventions.py` |
 | Metrics used by alerts and dashboards | `tests/test_metrics_contract.py` |
 | Required structured log events | `tests/test_log_events.py` |
+| Docs: references, links, scores, samples, generated API page | `tests/docs/` (`scripts/doc_reference_check.py`) |
 | Evaluation pipeline on a fixture | `tests/eval/`, `tests/test_eval_hotpotqa.py` (need the `eval` extra) |
 | Gate simulation, restore drill, load smoke, release manifest | `tests/test_gate_simulation.py`, `tests/test_sqlite_restore_drill.py`, `tests/test_http_load_smoke.py`, `tests/test_release_manifest.py` |
 
@@ -86,6 +87,33 @@ If the change is intended, regenerate and explain the diff in the commit:
 ```bash
 uv run pytest tests/golden --snapshot-update
 ```
+
+## Documentation checks
+
+`scripts/doc_reference_check.py` keeps the docs honest. `check` runs everything
+below over `README.md`, `CONTRIBUTING.md`, `docs/*.md` and the site-only
+guides, and `tests/docs/test_doc_references.py` runs the same checks inside
+pytest:
+
+```bash
+uv run python scripts/doc_reference_check.py generate   # rewrite docs/api.md
+uv run python scripts/doc_reference_check.py check      # what CI runs
+```
+
+- `docs/api.md` must equal a fresh render from the docstrings (griffe) and
+  the service's OpenAPI document.
+- Every backticked `methodos.*` name, `PublicClass.attribute`,
+  module-path reference such as `methodos/adapter.py::PGAdapter.step`,
+  repository path and keyword in `PublicClass(name=...)`
+  must exist. Put `<!-- doc-test: historical -->` under a heading whose
+  section lists names that were removed on purpose.
+- Relative links and their `#anchors` must resolve.
+- Decimal scores must sit in a paragraph, table or section that says they
+  are from the paper.
+- Every Python code block runs, in order and in one namespace per document,
+  in a temporary directory with `litellm.acompletion` replaced by a scripted,
+  network-free provider. A block that cannot run that way needs a
+  `<!-- doc-test: skip reason -->` comment right above it.
 
 ## Writing tests
 

@@ -238,3 +238,6 @@ jobs:
 
       - name: Test
         run: uv run pytest --cov=methodos --cov-fail-under=95
+
+      - name: Check documentation references, links and samples
+        run: uv run python scripts/doc_reference_check.py check

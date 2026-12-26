@@ -33,6 +33,8 @@ anything other than the top-level `methodos` names needs the changes below.
 
 ### Modules moved
 
+<!-- doc-test: historical (names in the 0.1.0 column no longer exist) -->
+
 | 0.1.0 | 0.2.0 |
 |---|---|
 | `methodos.schema` | `methodos.domain.schema` (graph models) and `methodos.domain.edits` (`Edit` and the edit models) |
@@ -49,6 +51,8 @@ The top-level `methodos` package still exports `PGAdapter`, `Solver`,
 `StorageSettings`, `Task` and `Trajectory`.
 
 ### Functions replaced by classes
+
+<!-- doc-test: historical (names in the 0.1.0 column no longer exist) -->
 
 | Removed in 0.2.0 | Use instead |
 |---|---|
@@ -71,6 +75,8 @@ The top-level `methodos` package still exports `PGAdapter`, `Solver`,
 | `service.parse_api_key_roles`, `validate_api_key_roles` | `ApiKeyRoles.parse`, `ApiKeyRoles.validate_keys` |
 
 ### Protocols merged or renamed
+
+<!-- doc-test: historical (names in the 0.1.0 column no longer exist) -->
 
 | 0.1.0 | 0.2.0 |
 |---|---|

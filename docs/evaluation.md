@@ -184,6 +184,7 @@ ids.
 Any async callable that takes a query string and returns an observation
 string works:
 
+<!-- doc-test: skip downloads HotpotQA and calls a real LLM -->
 ```python
 import asyncio
 
