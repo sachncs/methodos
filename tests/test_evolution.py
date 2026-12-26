@@ -327,7 +327,7 @@ class TestRefinerResponseParser:
                 {"kind": "add_node", "node": {"id": "a"}},
                 {"kind": "delete_node", "node_id": "a"},
                 EditPayloads.add_edge("a", "b"),
-                {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"},
+                {"kind": "delete_edge", "src": "a", "dst": "b"},
                 {
                     "kind": "update_attr",
                     "src": "a",

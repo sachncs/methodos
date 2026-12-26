@@ -79,14 +79,60 @@ class TestGraphEditor(EditTestCase):
             GraphEditor.apply(graph, [EditAddEdge(edge=GraphFactory.edge("a", "b"))])
 
     def test_delete_edge(self, graph: ProceduralGraph) -> None:
-        edited = GraphEditor.apply(
-            graph, [EditDeleteEdge(src="a", dst="b", relation=Relation.LEADS_TO)]
-        )
+        edited = GraphEditor.apply(graph, [EditDeleteEdge(src="a", dst="b")])
         assert edited.edges == []
+
+    def test_delete_edge_removes_every_relation(self, graph: ProceduralGraph) -> None:
+        graph = EditAddEdge(edge=GraphFactory.edge("a", "b", relation=Relation.REQUIRES)).apply(
+            graph
+        )
+        edited = GraphEditor.apply(graph, [EditDeleteEdge(src="a", dst="b")])
+        assert edited.edges == []
+
+    def test_delete_edge_keeps_reverse_direction(self, graph: ProceduralGraph) -> None:
+        graph = EditAddEdge(edge=GraphFactory.edge("b", "a")).apply(graph)
+        edited = GraphEditor.apply(graph, [EditDeleteEdge(src="a", dst="b")])
+        assert edited.edges == [GraphFactory.edge("b", "a")]
 
     def test_delete_edge_no_match_raises(self, graph: ProceduralGraph) -> None:
         with pytest.raises(ValueError, match="no matching edge to delete"):
-            GraphEditor.apply(graph, [EditDeleteEdge(src="a", dst="b", relation=Relation.REPLACES)])
+            GraphEditor.apply(graph, [EditDeleteEdge(src="b", dst="a")])
+
+    def test_deletions_apply_before_additions(self, graph: ProceduralGraph) -> None:
+        kept = GraphFactory.edge("a", "b", relation=Relation.REQUIRES)
+        edited = GraphEditor.apply(
+            graph, [EditAddEdge(edge=kept), EditDeleteEdge(src="a", dst="b")]
+        )
+        assert edited.edges == [kept]
+
+    def test_node_deletion_precedes_re_addition(self, graph: ProceduralGraph) -> None:
+        edited = GraphEditor.apply(
+            graph,
+            [EditAddNode(node=Node(id="a", description="fresh")), EditDeleteNode(node_id="a")],
+        )
+        assert edited.nodes["a"].description == "fresh"
+        assert edited.edges == []
+
+    def test_ordered_is_stable_by_phase(self) -> None:
+        attribute = GraphFactory.attribute()
+        edits: list[Edit] = [
+            EditUpdateAttr(src="a", dst="b", relation=Relation.LEADS_TO, attribute=attribute),
+            EditAddEdge(edge=GraphFactory.edge("c", "a")),
+            EditAddNode(node=Node(id="c")),
+            EditAddNode(node=Node(id="d")),
+            EditDeleteNode(node_id="x"),
+            EditDeleteEdge(src="a", dst="b"),
+        ]
+        ordered = GraphEditor.ordered(edits)
+        assert [edit.kind for edit in ordered] == [
+            "delete_edge",
+            "delete_node",
+            "add_node",
+            "add_node",
+            "add_edge",
+            "update_attr",
+        ]
+        assert [edit.node.id for edit in ordered if isinstance(edit, EditAddNode)] == ["c", "d"]
 
     def test_update_attr(self, graph: ProceduralGraph) -> None:
         attribute = Attribute(condition="c2", guidance="g2", pitfalls="p2")
@@ -147,8 +193,7 @@ class TestEditApply(EditTestCase):
         assert any(edge.src == "b" for edge in edited.edges)
 
     def test_delete_edge(self, graph: ProceduralGraph) -> None:
-        edit = EditDeleteEdge(src="a", dst="b", relation=Relation.LEADS_TO)
-        assert edit.apply(graph).edges == []
+        assert EditDeleteEdge(src="a", dst="b").apply(graph).edges == []
 
     def test_update_attr(self, graph: ProceduralGraph) -> None:
         attribute = Attribute(condition="x", guidance="y", pitfalls="z")
@@ -194,10 +239,16 @@ class TestEditUnion:
         assert parsed.edge.relation is Relation.LEADS_TO
 
     def test_parse_delete_edge(self) -> None:
-        raw = {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "replaces"}
+        raw = {"kind": "delete_edge", "src": "a", "dst": "b"}
         parsed = self.adapter.validate_python(raw)
         assert isinstance(parsed, EditDeleteEdge)
-        assert parsed.relation is Relation.REPLACES
+        assert (parsed.src, parsed.dst) == ("a", "b")
+
+    def test_delete_edge_rejects_relation(self) -> None:
+        with pytest.raises(ValidationError):
+            self.adapter.validate_python(
+                {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"}
+            )
 
     def test_parse_update_attr(self) -> None:
         raw = {
@@ -231,6 +282,6 @@ class TestEditUnion:
             self.adapter.validate_python(raw)
 
     def test_json_round_trip_keeps_wire_shape(self) -> None:
-        raw = {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"}
+        raw = {"kind": "delete_edge", "src": "a", "dst": "b"}
         parsed = self.adapter.validate_python(raw)
         assert parsed.model_dump(mode="json") == raw

@@ -5,13 +5,17 @@ union, so the persisted and wire JSON shape is one object per edit. Every
 variant implements `apply`, which returns a new graph and leaves its input
 untouched. `EditUpdateAttr` extends the paper's four operations with an
 in-place attribute replacement (delete + add semantics).
+
+`GraphEditor` applies a batch in the paper's order (App. B.6): edge and node
+deletions first, then node and edge additions, then attribute updates; edits
+of the same kind keep their proposal order.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,10 +28,13 @@ logger = structlog.get_logger(__name__)
 class GraphEdit(BaseModel, ABC):
     """Base class of every edit operation.
 
-    Subclasses declare a literal `kind` and implement `apply`.
+    Subclasses declare a literal `kind`, their `PHASE` in a batch and
+    implement `apply`.
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    PHASE: ClassVar[int]
 
     @abstractmethod
     def apply(self, graph: ProceduralGraph) -> ProceduralGraph:
@@ -46,6 +53,8 @@ class GraphEdit(BaseModel, ABC):
 
 class EditAddNode(GraphEdit):
     """Insert a new node. Fails if the id already exists."""
+
+    PHASE: ClassVar[int] = 2
 
     kind: Literal["add_node"] = "add_node"
     node: Node
@@ -69,6 +78,8 @@ class EditAddNode(GraphEdit):
 
 class EditDeleteNode(GraphEdit):
     """Remove a node and all incident edges."""
+
+    PHASE: ClassVar[int] = 1
 
     kind: Literal["delete_node"] = "delete_node"
     node_id: str = Field(min_length=1, max_length=128)
@@ -103,6 +114,8 @@ class EditDeleteNode(GraphEdit):
 class EditAddEdge(GraphEdit):
     """Insert a new edge. Fails if the exact triplet already exists."""
 
+    PHASE: ClassVar[int] = 3
+
     kind: Literal["add_edge"] = "add_edge"
     edge: Edge
 
@@ -129,19 +142,24 @@ class EditAddEdge(GraphEdit):
 
 
 class EditDeleteEdge(GraphEdit):
-    """Remove a matching (src, dst, relation) triplet."""
+    """Remove every edge from `src` to `dst`, whatever its relation (paper App. B.5).
+
+    To keep one transition between the same endpoints, re-add it in the same
+    batch; additions apply after deletions.
+    """
+
+    PHASE: ClassVar[int] = 0
 
     kind: Literal["delete_edge"] = "delete_edge"
     src: str = Field(min_length=1, max_length=128)
     dst: str = Field(min_length=1, max_length=128)
-    relation: Relation
 
     def matches(self, edge: Edge) -> bool:
-        """Return whether `edge` has this edit's (src, dst, relation) triplet."""
-        return edge.src == self.src and edge.dst == self.dst and edge.relation == self.relation
+        """Return whether `edge` runs from `src` to `dst`."""
+        return edge.src == self.src and edge.dst == self.dst
 
     def apply(self, graph: ProceduralGraph) -> ProceduralGraph:
-        """Return `graph` without the matching edges.
+        """Return `graph` without any edge from `src` to `dst`.
 
         Args:
             graph: Graph to edit; it is not mutated.
@@ -150,18 +168,18 @@ class EditDeleteEdge(GraphEdit):
             The edited graph.
 
         Raises:
-            ValueError: If no edge matches.
+            ValueError: If no edge connects the endpoints.
         """
         remaining = [edge for edge in graph.edges if not self.matches(edge)]
         if len(remaining) == len(graph.edges):
-            raise ValueError(
-                f"no matching edge to delete: {self.src}->{self.dst} ({self.relation.value})"
-            )
+            raise ValueError(f"no matching edge to delete: {self.src}->{self.dst}")
         return graph.model_copy(update={"edges": remaining})
 
 
 class EditUpdateAttr(GraphEdit):
     """Replace the attribute on a matching (src, dst, relation) edge."""
+
+    PHASE: ClassVar[int] = 4
 
     kind: Literal["update_attr"] = "update_attr"
     src: str = Field(min_length=1, max_length=128)
@@ -205,15 +223,36 @@ Edit = Annotated[
 
 
 class GraphEditor:
-    """Applies a sequence of edits to a graph."""
+    """Applies a batch of edits to a graph, deletions before additions."""
+
+    @staticmethod
+    def ordered(edits: Sequence[Edit]) -> list[Edit]:
+        """Return `edits` in application order.
+
+        Edge deletions, node deletions, node additions, edge additions and
+        attribute updates follow each other; the sort is stable, so edits of
+        one kind keep their proposal order.
+
+        Args:
+            edits: Proposed edits.
+
+        Returns:
+            The edits sorted by phase.
+        """
+        return sorted(edits, key=GraphEditor.phase)
+
+    @staticmethod
+    def phase(edit: Edit) -> int:
+        """Return the batch phase of `edit`."""
+        return edit.PHASE
 
     @staticmethod
     def apply(graph: ProceduralGraph, edits: Sequence[Edit]) -> ProceduralGraph:
-        """Apply `edits` in order to a deep copy of `graph`.
+        """Apply `edits` to a deep copy of `graph` in `ordered` order.
 
         Args:
             graph: Graph to edit; it is not mutated.
-            edits: Edits applied in order.
+            edits: Edits of one batch.
 
         Returns:
             The edited graph, or a deep copy of `graph` when `edits` is empty.
@@ -222,7 +261,7 @@ class GraphEditor:
             ValueError: If any edit does not fit the graph it is applied to.
         """
         result = graph.model_copy(deep=True)
-        for edit in edits:
+        for edit in GraphEditor.ordered(edits):
             result = edit.apply(result)
             logger.debug("graph_edit_applied", graph_id=graph.id, kind=edit.kind)
         if edits:

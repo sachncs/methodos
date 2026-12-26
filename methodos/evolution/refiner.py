@@ -130,10 +130,14 @@ Allowed edit operations (return as a JSON array of these objects):
 - {"kind": "add_edge", "edge": {"src": "<id>", "dst": "<id>",
   "relation": "leads_to|requires|replaces",
   "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}}
-- {"kind": "delete_edge", "src": "<id>", "dst": "<id>", "relation": "leads_to|requires|replaces"}
+- {"kind": "delete_edge", "src": "<id>", "dst": "<id>"}
 - {"kind": "update_attr", "src": "<id>", "dst": "<id>",
   "relation": "leads_to|requires|replaces",
   "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}
+
+Deletions apply before additions: delete_edge removes every edge from src to \
+dst whatever its relation, so re-add any transition between the same \
+endpoints that should stay.
 
 Constraints:
 - All referenced nodes must exist (or be added in the same proposal).
