@@ -63,6 +63,12 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
     "respx>=0.21",
+    "syrupy>=4.6",
+    "import-linter>=2.1",
+    "radon>=6.0",
+    "xenon>=0.9",
+    "mutmut>=3.2",
+    "griffe>=1.5",
 ]
 
 [project.scripts]
