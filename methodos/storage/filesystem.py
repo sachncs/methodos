@@ -22,7 +22,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import NoReturn
+from typing import ClassVar, NoReturn
 
 import aiofiles
 import structlog
@@ -36,6 +36,7 @@ from methodos.storage.contracts import (
     StorageComponent,
     Trajectory,
 )
+from methodos.storage.tracing import StorageTracer
 
 __all__ = [
     "FilesystemRepository",
@@ -50,7 +51,10 @@ class FilesystemRepository:
     Attributes:
         root: Directory under which `graphs/<id>/...` is stored.
         graph_locks: In-process compare-and-swap lock per graph id.
+        tracer: Opens a span around every graph operation.
     """
+
+    tracer: ClassVar[StorageTracer] = StorageTracer("filesystem")
 
     def __init__(self, *, root: Path) -> None:
         """Create the root directory if needed.
@@ -153,20 +157,21 @@ class FilesystemRepository:
             FileNotFoundError: If `graph.json` does not exist for `graph_id`.
             CorruptRecordError: If the file is not a valid graph; it is quarantined.
         """
-        path = self.graph_dir(graph_id) / "graph.json"
-        if not path.exists():
-            raise FileNotFoundError(f"graph {graph_id!r} not found at {path}")
-        try:
-            async with aiofiles.open(path, encoding="utf-8") as f:
-                data = json.loads(await f.read())
-            return ProceduralGraph.model_validate(data)
-        except (ValueError, TypeError) as exc:
-            self.raise_corrupt(
-                path,
-                failure=f"corrupt graph {graph_id!r}; quarantine failed",
-                success=f"corrupt graph {graph_id!r} quarantined at",
-                cause=exc,
-            )
+        with self.tracer.span("load_graph", graph_id=graph_id):
+            path = self.graph_dir(graph_id) / "graph.json"
+            if not path.exists():
+                raise FileNotFoundError(f"graph {graph_id!r} not found at {path}")
+            try:
+                async with aiofiles.open(path, encoding="utf-8") as f:
+                    data = json.loads(await f.read())
+                return ProceduralGraph.model_validate(data)
+            except (ValueError, TypeError) as exc:
+                self.raise_corrupt(
+                    path,
+                    failure=f"corrupt graph {graph_id!r}; quarantine failed",
+                    success=f"corrupt graph {graph_id!r} quarantined at",
+                    cause=exc,
+                )
 
     async def write_graph_file(self, graph_dir: Path, graph: ProceduralGraph) -> Path:
         """Atomically replace `graph.json` in `graph_dir` with `graph`.
@@ -202,19 +207,20 @@ class FilesystemRepository:
         Args:
             graph: Graph to store; its `revision` is updated in place.
         """
-        graph_dir = self.graph_dir(graph.id)
-        graph_dir.mkdir(parents=True, exist_ok=True)
-        if (graph_dir / "graph.json").exists():
-            existing = await self.load_graph(graph.id)
-            graph.revision = existing.revision + 1
-        target = await self.write_graph_file(graph_dir, graph)
-        logger.info(
-            "graph_saved",
-            backend="filesystem",
-            graph_id=graph.id,
-            revision=graph.revision,
-            path=str(target),
-        )
+        with self.tracer.span("save_graph", graph_id=graph.id):
+            graph_dir = self.graph_dir(graph.id)
+            graph_dir.mkdir(parents=True, exist_ok=True)
+            if (graph_dir / "graph.json").exists():
+                existing = await self.load_graph(graph.id)
+                graph.revision = existing.revision + 1
+            target = await self.write_graph_file(graph_dir, graph)
+            logger.info(
+                "graph_saved",
+                backend="filesystem",
+                graph_id=graph.id,
+                revision=graph.revision,
+                path=str(target),
+            )
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Create a graph atomically without replacing an existing graph.
@@ -225,16 +231,17 @@ class FilesystemRepository:
         Raises:
             GraphAlreadyExistsError: If the graph directory already exists.
         """
-        graph_dir = self.graph_dir(graph.id)
-        graph_dir.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            graph_dir.mkdir()
-        except FileExistsError as exc:
-            raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
-        await self.write_graph_file(graph_dir, graph)
-        logger.info(
-            "graph_created", backend="filesystem", graph_id=graph.id, revision=graph.revision
-        )
+        with self.tracer.span("create_graph", graph_id=graph.id):
+            graph_dir = self.graph_dir(graph.id)
+            graph_dir.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                graph_dir.mkdir()
+            except FileExistsError as exc:
+                raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
+            await self.write_graph_file(graph_dir, graph)
+            logger.info(
+                "graph_created", backend="filesystem", graph_id=graph.id, revision=graph.revision
+            )
 
     async def save_graph_if_revision(
         self, graph: ProceduralGraph, expected_revision: int
@@ -252,18 +259,19 @@ class FilesystemRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the stored revision differs.
         """
-        async with self.graph_lock(graph.id):
-            existing = await self.load_graph(graph.id)
-            if existing.revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="filesystem",
-                    graph_id=graph.id,
-                    expected_revision=expected_revision,
-                    current_revision=existing.revision,
-                )
-            updated = graph.model_copy(update={"revision": existing.revision + 1})
-            await self.save_graph(updated)
-            return updated
+        with self.tracer.span("save_graph_if_revision", graph_id=graph.id):
+            async with self.graph_lock(graph.id):
+                existing = await self.load_graph(graph.id)
+                if existing.revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="filesystem",
+                        graph_id=graph.id,
+                        expected_revision=expected_revision,
+                        current_revision=existing.revision,
+                    )
+                updated = graph.model_copy(update={"revision": existing.revision + 1})
+                await self.save_graph(updated)
+                return updated
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of `graph_id`'s current state.
@@ -309,28 +317,29 @@ class FilesystemRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        async with self.graph_lock(graph_id):
-            graph = await self.load_graph(graph_id)
-            if expected_revision is not None and graph.revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="filesystem",
-                    graph_id=graph_id,
-                    expected_revision=expected_revision,
-                    current_revision=graph.revision,
-                )
-            snap_dir = self.graph_dir(graph_id) / "snapshots"
-            snap_dir.mkdir(parents=True, exist_ok=True)
-            dest = snap_dir / f"{tag}.json"
-            async with aiofiles.open(dest, "wb") as f:
-                await f.write(graph.model_dump_json(indent=2).encode())
-        logger.info(
-            "graph_snapshotted",
-            backend="filesystem",
-            graph_id=graph_id,
-            tag=tag,
-            revision=graph.revision,
-        )
+        with self.tracer.span("write_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            async with self.graph_lock(graph_id):
+                graph = await self.load_graph(graph_id)
+                if expected_revision is not None and graph.revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="filesystem",
+                        graph_id=graph_id,
+                        expected_revision=expected_revision,
+                        current_revision=graph.revision,
+                    )
+                snap_dir = self.graph_dir(graph_id) / "snapshots"
+                snap_dir.mkdir(parents=True, exist_ok=True)
+                dest = snap_dir / f"{tag}.json"
+                async with aiofiles.open(dest, "wb") as f:
+                    await f.write(graph.model_dump_json(indent=2).encode())
+            logger.info(
+                "graph_snapshotted",
+                backend="filesystem",
+                graph_id=graph_id,
+                tag=tag,
+                revision=graph.revision,
+            )
 
     async def restore_snapshot(
         self,
@@ -354,30 +363,31 @@ class FilesystemRepository:
             FileNotFoundError: If the graph or snapshot does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        current = await self.load_graph(graph_id)
-        if expected_revision is not None and current.revision != expected_revision:
-            raise GraphRevisionConflictError.detected(
+        with self.tracer.span("restore_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            current = await self.load_graph(graph_id)
+            if expected_revision is not None and current.revision != expected_revision:
+                raise GraphRevisionConflictError.detected(
+                    backend="filesystem",
+                    graph_id=graph_id,
+                    expected_revision=expected_revision,
+                    current_revision=current.revision,
+                )
+            path = self.graph_dir(graph_id) / "snapshots" / f"{tag}.json"
+            if not path.exists():
+                raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
+            async with aiofiles.open(path, encoding="utf-8") as f:
+                snapshot = ProceduralGraph.model_validate_json(await f.read())
+            restored = snapshot.model_copy(update={"id": graph_id})
+            await self.save_graph(restored)
+            logger.info(
+                "graph_restored",
                 backend="filesystem",
                 graph_id=graph_id,
-                expected_revision=expected_revision,
-                current_revision=current.revision,
+                tag=tag,
+                revision=restored.revision,
             )
-        path = self.graph_dir(graph_id) / "snapshots" / f"{tag}.json"
-        if not path.exists():
-            raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
-        async with aiofiles.open(path, encoding="utf-8") as f:
-            snapshot = ProceduralGraph.model_validate_json(await f.read())
-        restored = snapshot.model_copy(update={"id": graph_id})
-        await self.save_graph(restored)
-        logger.info(
-            "graph_restored",
-            backend="filesystem",
-            graph_id=graph_id,
-            tag=tag,
-            revision=restored.revision,
-        )
-        return await self.load_graph(graph_id)
+            return await self.load_graph(graph_id)
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append `trajectory` to `graph_id`'s `split` log.
@@ -390,13 +400,16 @@ class FilesystemRepository:
         Raises:
             ValueError: If `split` is not a safe storage name.
         """
-        StorageComponent.validate(split, field="split")
-        traj_dir = self.graph_dir(graph_id) / "trajectories"
-        traj_dir.mkdir(parents=True, exist_ok=True)
-        path = traj_dir / f"{split}.jsonl"
-        async with aiofiles.open(path, "a", encoding="utf-8") as f:
-            await f.write(trajectory.to_json() + "\n")
-        logger.debug("trajectory_appended", backend="filesystem", graph_id=graph_id, split=split)
+        with self.tracer.span("append_trajectory", graph_id=graph_id):
+            StorageComponent.validate(split, field="split")
+            traj_dir = self.graph_dir(graph_id) / "trajectories"
+            traj_dir.mkdir(parents=True, exist_ok=True)
+            path = traj_dir / f"{split}.jsonl"
+            async with aiofiles.open(path, "a", encoding="utf-8") as f:
+                await f.write(trajectory.to_json() + "\n")
+            logger.debug(
+                "trajectory_appended", backend="filesystem", graph_id=graph_id, split=split
+            )
 
     async def read_trajectories(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
         """Yield trajectories for `graph_id` from `split`, oldest first.
@@ -438,25 +451,26 @@ class FilesystemRepository:
         Args:
             event: Decision to record.
         """
-        path = self.graph_dir(event.graph_id) / "evolution-events.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        record = {
-            "round_index": event.round_index,
-            "outcome": event.outcome,
-            "current_score": event.current_score,
-            "candidate_score": event.candidate_score,
-            "edit_count": event.edit_count,
-            "created_at": event.created_at,
-        }
-        async with aiofiles.open(path, "a", encoding="utf-8") as f:
-            await f.write(json.dumps(record) + "\n")
-        logger.debug(
-            "evolution_event_appended",
-            backend="filesystem",
-            graph_id=event.graph_id,
-            round_index=event.round_index,
-            outcome=event.outcome,
-        )
+        with self.tracer.span("append_evolution_event", graph_id=event.graph_id):
+            path = self.graph_dir(event.graph_id) / "evolution-events.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            record = {
+                "round_index": event.round_index,
+                "outcome": event.outcome,
+                "current_score": event.current_score,
+                "candidate_score": event.candidate_score,
+                "edit_count": event.edit_count,
+                "created_at": event.created_at,
+            }
+            async with aiofiles.open(path, "a", encoding="utf-8") as f:
+                await f.write(json.dumps(record) + "\n")
+            logger.debug(
+                "evolution_event_appended",
+                backend="filesystem",
+                graph_id=event.graph_id,
+                round_index=event.round_index,
+                outcome=event.outcome,
+            )
 
     async def read_evolution_events(self, graph_id: str) -> AsyncIterator[EvolutionEvent]:
         """Yield evolution decisions for `graph_id`, oldest first.

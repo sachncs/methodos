@@ -7,6 +7,7 @@ import time
 from typing import Protocol, runtime_checkable
 
 import structlog
+from opentelemetry import trace
 
 from methodos.jobs.models import EvolutionJob, EvolutionWorkerHealth, JobLeaseLostError
 from methodos.jobs.store import JobStore
@@ -17,6 +18,7 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
+job_tracer = trace.get_tracer("methodos.jobs")
 
 
 @runtime_checkable
@@ -118,11 +120,13 @@ class EvolutionJobWorker:
             self.last_heartbeat = time.time()
             await asyncio.sleep(interval)
             self.last_heartbeat = time.time()
-            await self.store.renew_lease(
-                job.job_id,
-                job.lease_token,
-                lease_seconds=self.lease_seconds,
-            )
+            with job_tracer.start_as_current_span("methodos.job.renew_lease") as span:
+                span.set_attribute("methodos.job_id", job.job_id)
+                await self.store.renew_lease(
+                    job.job_id,
+                    job.lease_token,
+                    lease_seconds=self.lease_seconds,
+                )
 
     async def heartbeat(self) -> None:
         """Refresh worker liveness until cancelled while a non-leased job runs."""
@@ -190,17 +194,27 @@ class EvolutionJobWorker:
         job = await self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return False
-        with structlog.contextvars.bound_contextvars(
-            job_id=job.job_id, graph_id=job.graph_id, tenant_id=job.tenant_id
+        with (
+            structlog.contextvars.bound_contextvars(
+                job_id=job.job_id, graph_id=job.graph_id, tenant_id=job.tenant_id
+            ),
+            job_tracer.start_as_current_span("methodos.job.execute") as span,
         ):
-            await self.process(job)
+            span.set_attribute("methodos.job_id", job.job_id)
+            span.set_attribute("methodos.graph_id", job.graph_id)
+            span.set_attribute("methodos.job.attempt", job.attempt_count)
+            outcome = await self.process(job)
+            span.set_attribute("methodos.outcome", outcome)
         return True
 
-    async def process(self, job: EvolutionJob) -> None:
+    async def process(self, job: EvolutionJob) -> str:
         """Execute a claimed job and persist its outcome.
 
         Args:
             job: The claimed job.
+
+        Returns:
+            The persisted outcome: `succeeded`, `queued` (retry) or `failed`.
 
         Raises:
             JobLeaseLostError: If the worker lost the job lease mid-execution.
@@ -215,9 +229,11 @@ class EvolutionJobWorker:
         try:
             await self.execute_with_lease(job)
         except asyncio.CancelledError:
+            trace.get_current_span().set_attribute("methodos.outcome", "cancelled")
             await self.record_cancellation(job)
             raise
         except JobLeaseLostError:
+            trace.get_current_span().set_attribute("methodos.outcome", "lease_lost")
             logger.warning("evolution_job_abandoned_after_lease_loss", job_id=job.job_id)
             raise
         except Exception:
@@ -226,8 +242,7 @@ class EvolutionJobWorker:
                 job_id=job.job_id,
                 attempt_count=job.attempt_count,
             )
-            await self.record_failure(job)
-            return
+            return await self.record_failure(job)
         await self.store.update(
             job.job_id,
             status="succeeded",
@@ -235,6 +250,7 @@ class EvolutionJobWorker:
             lease_token=job.lease_token,
         )
         logger.info("evolution_job_succeeded", job_id=job.job_id, graph_id=job.graph_id)
+        return "succeeded"
 
     async def record_cancellation(self, job: EvolutionJob) -> None:
         """Persist that `job` was cancelled, logging rather than raising on failure.
@@ -254,11 +270,14 @@ class EvolutionJobWorker:
         else:
             logger.info("evolution_job_cancelled", job_id=job.job_id)
 
-    async def record_failure(self, job: EvolutionJob) -> None:
+    async def record_failure(self, job: EvolutionJob) -> str:
         """Requeue a failed job, or mark it failed once attempts are exhausted.
 
         Args:
             job: The job whose execution raised.
+
+        Returns:
+            The persisted status: `queued` or `failed`.
         """
         if job.attempt_count < self.max_attempts:
             await self.store.update(
@@ -272,18 +291,19 @@ class EvolutionJobWorker:
                 job_id=job.job_id,
                 attempt_count=job.attempt_count,
             )
-        else:
-            await self.store.update(
-                job.job_id,
-                status="failed",
-                detail="evolution execution failed",
-                lease_token=job.lease_token,
-            )
-            logger.error(
-                "evolution_job_failed",
-                job_id=job.job_id,
-                attempt_count=job.attempt_count,
-            )
+            return "queued"
+        await self.store.update(
+            job.job_id,
+            status="failed",
+            detail="evolution execution failed",
+            lease_token=job.lease_token,
+        )
+        logger.error(
+            "evolution_job_failed",
+            job_id=job.job_id,
+            attempt_count=job.attempt_count,
+        )
+        return "failed"
 
     async def run_forever(
         self,

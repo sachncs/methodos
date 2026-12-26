@@ -19,6 +19,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
+from typing import ClassVar
 
 import structlog
 
@@ -33,6 +34,7 @@ from methodos.storage.contracts import (
     StorageComponent,
     Trajectory,
 )
+from methodos.storage.tracing import StorageTracer
 from methodos.storage.vector import SilentVectorIndex, VectorIndex
 
 __all__ = [
@@ -133,7 +135,10 @@ class SQLiteRepository:
         db_path: SQLite file path (shareable with `SqliteVecIndex`).
         vector_index: Semantic index for graph nodes.
         database: Connection factory and schema helper for `db_path`.
+        tracer: Opens a span around every graph and backup operation.
     """
+
+    tracer: ClassVar[StorageTracer] = StorageTracer("sqlite")
 
     def __init__(
         self,
@@ -254,16 +259,17 @@ class SQLiteRepository:
         Raises:
             ValueError: If `destination` is the source database.
         """
-        target = Path(destination)
-        if target.resolve() == self.db_path.resolve():
-            raise ValueError("backup destination must differ from the source database")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary_path = tempfile.mkstemp(
-            prefix=f"{target.name}.", suffix=".tmp", dir=str(target.parent)
-        )
-        os.close(fd)
-        await asyncio.to_thread(self.backup_to_sync, Path(temporary_path), target)
-        logger.info("sqlite_backup_created", path=str(target))
+        with self.tracer.span("backup_to"):
+            target = Path(destination)
+            if target.resolve() == self.db_path.resolve():
+                raise ValueError("backup destination must differ from the source database")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary_path = tempfile.mkstemp(
+                prefix=f"{target.name}.", suffix=".tmp", dir=str(target.parent)
+            )
+            os.close(fd)
+            await asyncio.to_thread(self.backup_to_sync, Path(temporary_path), target)
+            logger.info("sqlite_backup_created", path=str(target))
 
     def backup_to_sync(self, temporary: Path, target: Path) -> None:
         """Copy the database into `temporary`, check it and publish it as `target`.
@@ -298,11 +304,12 @@ class SQLiteRepository:
             FileNotFoundError: If the backup does not exist.
             RuntimeError: If integrity, schema version or tables are wrong.
         """
-        path = Path(database_path)
-        if not path.is_file():
-            raise FileNotFoundError(f"backup database not found: {path}")
-        await asyncio.to_thread(self.verify_backup_sync, path)
-        logger.info("sqlite_backup_verified", path=str(path))
+        with self.tracer.span("verify_backup"):
+            path = Path(database_path)
+            if not path.is_file():
+                raise FileNotFoundError(f"backup database not found: {path}")
+            await asyncio.to_thread(self.verify_backup_sync, path)
+            logger.info("sqlite_backup_verified", path=str(path))
 
     @staticmethod
     def verify_backup_sync(path: Path) -> None:
@@ -352,27 +359,28 @@ class SQLiteRepository:
             ValueError: If `source` and `destination` are the same file.
             FileExistsError: If `destination` already exists.
         """
-        source_path = Path(source)
-        target = Path(destination)
-        if source_path.resolve() == target.resolve():
-            raise ValueError("restore destination must differ from the source backup")
-        if target.exists():
-            raise FileExistsError(f"restore destination already exists: {target}")
+        with self.tracer.span("restore_backup_to"):
+            source_path = Path(source)
+            target = Path(destination)
+            if source_path.resolve() == target.resolve():
+                raise ValueError("restore destination must differ from the source backup")
+            if target.exists():
+                raise FileExistsError(f"restore destination already exists: {target}")
 
-        await self.verify_backup(source_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary_path = tempfile.mkstemp(
-            prefix=f"{target.name}.", suffix=".tmp", dir=str(target.parent)
-        )
-        os.close(fd)
-        try:
-            await asyncio.to_thread(
-                self.restore_backup_sync, source_path, Path(temporary_path), target
+            await self.verify_backup(source_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary_path = tempfile.mkstemp(
+                prefix=f"{target.name}.", suffix=".tmp", dir=str(target.parent)
             )
-        except FileExistsError as exc:
-            raise FileExistsError(f"restore destination already exists: {target}") from exc
-        await self.verify_backup(target)
-        logger.info("sqlite_backup_restored", source=str(source_path), path=str(target))
+            os.close(fd)
+            try:
+                await asyncio.to_thread(
+                    self.restore_backup_sync, source_path, Path(temporary_path), target
+                )
+            except FileExistsError as exc:
+                raise FileExistsError(f"restore destination already exists: {target}") from exc
+            await self.verify_backup(target)
+            logger.info("sqlite_backup_restored", source=str(source_path), path=str(target))
 
     @staticmethod
     def restore_backup_sync(source: Path, temporary: Path, target: Path) -> None:
@@ -419,7 +427,8 @@ class SQLiteRepository:
             FileNotFoundError: If `graph_id` has no row in `graphs`.
             CorruptRecordError: If the stored body is not a valid graph.
         """
-        return await asyncio.to_thread(self.load_graph_sync, graph_id)
+        with self.tracer.span("load_graph", graph_id=graph_id):
+            return await asyncio.to_thread(self.load_graph_sync, graph_id)
 
     def load_graph_sync(self, graph_id: str) -> ProceduralGraph:
         """Read and validate one graph row.
@@ -449,8 +458,9 @@ class SQLiteRepository:
         Args:
             graph: Graph to store; its `revision` is updated in place.
         """
-        await asyncio.to_thread(self.save_graph_sync, graph)
-        logger.info("graph_saved", backend="sqlite", graph_id=graph.id, revision=graph.revision)
+        with self.tracer.span("save_graph", graph_id=graph.id):
+            await asyncio.to_thread(self.save_graph_sync, graph)
+            logger.info("graph_saved", backend="sqlite", graph_id=graph.id, revision=graph.revision)
 
     def save_graph_sync(self, graph: ProceduralGraph) -> None:
         """Insert or update one graph inside an immediate transaction.
@@ -492,11 +502,14 @@ class SQLiteRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the stored revision differs.
         """
-        updated = await asyncio.to_thread(
-            self.save_graph_if_revision_sync, graph, expected_revision
-        )
-        logger.info("graph_saved", backend="sqlite", graph_id=updated.id, revision=updated.revision)
-        return updated
+        with self.tracer.span("save_graph_if_revision", graph_id=graph.id):
+            updated = await asyncio.to_thread(
+                self.save_graph_if_revision_sync, graph, expected_revision
+            )
+            logger.info(
+                "graph_saved", backend="sqlite", graph_id=updated.id, revision=updated.revision
+            )
+            return updated
 
     def save_graph_if_revision_sync(
         self, graph: ProceduralGraph, expected_revision: int
@@ -547,8 +560,11 @@ class SQLiteRepository:
         Raises:
             GraphAlreadyExistsError: If the id is taken.
         """
-        await asyncio.to_thread(self.create_graph_sync, graph)
-        logger.info("graph_created", backend="sqlite", graph_id=graph.id, revision=graph.revision)
+        with self.tracer.span("create_graph", graph_id=graph.id):
+            await asyncio.to_thread(self.create_graph_sync, graph)
+            logger.info(
+                "graph_created", backend="sqlite", graph_id=graph.id, revision=graph.revision
+            )
 
     def create_graph_sync(self, graph: ProceduralGraph) -> None:
         """Insert one graph row inside an immediate transaction.
@@ -614,9 +630,10 @@ class SQLiteRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        await asyncio.to_thread(self.write_snapshot_sync, graph_id, tag, expected_revision)
-        logger.info("graph_snapshotted", backend="sqlite", graph_id=graph_id, tag=tag)
+        with self.tracer.span("write_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            await asyncio.to_thread(self.write_snapshot_sync, graph_id, tag, expected_revision)
+            logger.info("graph_snapshotted", backend="sqlite", graph_id=graph_id, tag=tag)
 
     def write_snapshot_sync(self, graph_id: str, tag: str, expected_revision: int | None) -> None:
         """Copy the current graph body into `snapshots` atomically.
@@ -671,18 +688,19 @@ class SQLiteRepository:
             FileNotFoundError: If the graph or snapshot does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        restored = await asyncio.to_thread(
-            self.restore_snapshot_sync, graph_id, tag, expected_revision
-        )
-        logger.info(
-            "graph_restored",
-            backend="sqlite",
-            graph_id=graph_id,
-            tag=tag,
-            revision=restored.revision,
-        )
-        return restored
+        with self.tracer.span("restore_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            restored = await asyncio.to_thread(
+                self.restore_snapshot_sync, graph_id, tag, expected_revision
+            )
+            logger.info(
+                "graph_restored",
+                backend="sqlite",
+                graph_id=graph_id,
+                tag=tag,
+                revision=restored.revision,
+            )
+            return restored
 
     def restore_snapshot_sync(
         self, graph_id: str, tag: str, expected_revision: int | None
@@ -744,8 +762,9 @@ class SQLiteRepository:
             split: Trajectory split.
             trajectory: Trajectory to append.
         """
-        await asyncio.to_thread(self.append_trajectory_sync, graph_id, split, trajectory)
-        logger.debug("trajectory_appended", backend="sqlite", graph_id=graph_id, split=split)
+        with self.tracer.span("append_trajectory", graph_id=graph_id):
+            await asyncio.to_thread(self.append_trajectory_sync, graph_id, split, trajectory)
+            logger.debug("trajectory_appended", backend="sqlite", graph_id=graph_id, split=split)
 
     def append_trajectory_sync(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Insert one trajectory row.
@@ -798,14 +817,15 @@ class SQLiteRepository:
         Args:
             event: Decision to record; its graph must exist (foreign key).
         """
-        await asyncio.to_thread(self.append_evolution_event_sync, event)
-        logger.debug(
-            "evolution_event_appended",
-            backend="sqlite",
-            graph_id=event.graph_id,
-            round_index=event.round_index,
-            outcome=event.outcome,
-        )
+        with self.tracer.span("append_evolution_event", graph_id=event.graph_id):
+            await asyncio.to_thread(self.append_evolution_event_sync, event)
+            logger.debug(
+                "evolution_event_appended",
+                backend="sqlite",
+                graph_id=event.graph_id,
+                round_index=event.round_index,
+                outcome=event.outcome,
+            )
 
     def append_evolution_event_sync(self, event: EvolutionEvent) -> None:
         """Insert one evolution-event row.

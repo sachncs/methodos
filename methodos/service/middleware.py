@@ -351,10 +351,6 @@ class RequestHardeningMiddleware:
             )
             await response(scope, receive, rejected_send)
             return
-        with request_tracer.start_as_current_span("methodos.http.request") as span:
-            span.set_attribute("http.request.method", request.method)
-            span.set_attribute("url.path", request.url.path)
-            span.set_attribute("methodos.request_id", request_id)
         observed_send = ObservedSend(
             send,
             method=request.method,
@@ -363,7 +359,11 @@ class RequestHardeningMiddleware:
             started_at=started_at,
             log_completion=True,
         )
-        await self.app(scope, buffered, observed_send)
+        with request_tracer.start_as_current_span("methodos.http.request") as span:
+            span.set_attribute("http.request.method", request.method)
+            span.set_attribute("url.path", request.url.path)
+            span.set_attribute("methodos.request_id", request_id)
+            await self.app(scope, buffered, observed_send)
 
     async def admit(self, request: Request, receive: Receive) -> BufferedReceive:
         """Read the body and enforce rate limits and authentication.

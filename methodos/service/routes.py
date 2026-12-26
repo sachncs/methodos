@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import structlog
 from fastapi import FastAPI, Header, HTTPException, Request, Response
-from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
@@ -57,7 +56,6 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
-repository_tracer = trace.get_tracer("methodos.repository")
 
 
 class TenantGraphs:
@@ -77,11 +75,6 @@ class TenantGraphs:
         """
         self.repo = repo
         self.authenticator = authenticator
-
-    @property
-    def backend(self) -> str:
-        """Return the repository class name used as a span attribute."""
-        return type(self.repo).__name__
 
     def storage_id(self, request: Request, graph_id: str) -> str:
         """Return the storage id of a public graph id for the request tenant.
@@ -110,11 +103,9 @@ class TenantGraphs:
         Raises:
             FileNotFoundError: When the graph does not exist.
         """
-        with repository_tracer.start_as_current_span("methodos.repository.load_graph") as span:
-            span.set_attribute("methodos.repository.backend", self.backend)
-            stored = await self.repo.load_graph(
-                self.authenticator.storage_graph_id(tenant_id, graph_id)
-            )
+        stored = await self.repo.load_graph(
+            self.authenticator.storage_graph_id(tenant_id, graph_id)
+        )
         return stored.model_copy(update={"id": graph_id})
 
     async def create(self, tenant_id: str, graph: ProceduralGraph) -> None:
@@ -130,9 +121,7 @@ class TenantGraphs:
         stored = graph.model_copy(
             update={"id": self.authenticator.storage_graph_id(tenant_id, graph.id)}
         )
-        with repository_tracer.start_as_current_span("methodos.repository.create_graph") as span:
-            span.set_attribute("methodos.repository.backend", self.backend)
-            await self.repo.create_graph(stored)
+        await self.repo.create_graph(stored)
         logger.info("graph_created", tenant_id=tenant_id, graph_id=graph.id)
 
 
@@ -360,13 +349,7 @@ class GraphRoutes:
             stored_graph = graph.model_copy(
                 update={"id": self.graphs.storage_id(http_request, graph_id)}
             )
-            with repository_tracer.start_as_current_span(
-                "methodos.repository.save_graph_if_revision"
-            ) as span:
-                span.set_attribute("methodos.repository.backend", self.graphs.backend)
-                updated = await self.graphs.repo.save_graph_if_revision(
-                    stored_graph, expected_revision
-                )
+            updated = await self.graphs.repo.save_graph_if_revision(stored_graph, expected_revision)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="graph not found") from None
         except GraphRevisionConflictError as exc:

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from methodos.jobs import (
     EvolutionJob,
@@ -22,6 +23,7 @@ from methodos.jobs import (
     SQLiteEvolutionJobStore,
     StoreBackedEvolutionRunner,
 )
+from tests.support.tracing import TracingTestCase
 
 
 class RecordingExecutor:
@@ -521,6 +523,43 @@ class TestEvolutionJobWorker(JobStoreFixtures):
             EvolutionJobWorker(store, RecordingExecutor(), max_attempts=0)
         with pytest.raises(ValueError):
             EvolutionJobWorker(store, RecordingExecutor(), lease_seconds=0)
+
+
+class TestJobSpans(JobStoreFixtures, TracingTestCase):
+    """Job execution and lease renewal are traced with their outcome."""
+
+    async def test_execution_span_records_job_and_outcome(
+        self, store: SQLiteEvolutionJobStore, spans: InMemorySpanExporter
+    ) -> None:
+        job = await store.create_or_get(graph_id="graph-span", k_rounds=1, idempotency_key=None)
+        worker = EvolutionJobWorker(store, SlowExecutor(0.05), lease_seconds=0.03)
+        assert await worker.run_once()
+        (execution,) = self.named(spans, "methodos.job.execute")
+        assert dict(execution.attributes or {}) == {
+            "methodos.job_id": job.job_id,
+            "methodos.graph_id": "graph-span",
+            "methodos.job.attempt": 1,
+            "methodos.outcome": "succeeded",
+        }
+        renewals = self.named(spans, "methodos.job.renew_lease")
+        assert renewals
+        assert all((span.attributes or {})["methodos.job_id"] == job.job_id for span in renewals)
+
+    async def test_failed_and_cancelled_outcomes(
+        self, store: SQLiteEvolutionJobStore, spans: InMemorySpanExporter
+    ) -> None:
+        await store.create_or_get(graph_id="graph-fail", k_rounds=1, idempotency_key=None)
+        assert await EvolutionJobWorker(
+            store, RaisingExecutor(RuntimeError("boom")), max_attempts=2
+        ).run_once()
+        await store.create_or_get(graph_id="graph-cancel", k_rounds=1, idempotency_key=None)
+        with pytest.raises(asyncio.CancelledError):
+            await EvolutionJobWorker(store, RaisingExecutor(asyncio.CancelledError())).run_once()
+        outcomes = [
+            (span.attributes or {})["methodos.outcome"]
+            for span in self.named(spans, "methodos.job.execute")
+        ]
+        assert outcomes == ["queued", "cancelled"]
 
 
 class TestStoreBackedEvolutionRunner(JobStoreFixtures):

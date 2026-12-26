@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import AsyncIterator
+from typing import ClassVar
 
 import structlog
 
@@ -26,6 +27,7 @@ from methodos.storage.contracts import (
     StorageComponent,
     Trajectory,
 )
+from methodos.storage.tracing import StorageTracer
 
 __all__ = [
     "POSTGRES_MIGRATIONS",
@@ -89,7 +91,10 @@ class PostgresRepository:
     Attributes:
         postgres: Lazily opened pool that applies the schema on first use.
         dsn: asyncpg connection string, shared with Postgres token budgets.
+        tracer: Opens a span around every graph operation.
     """
+
+    tracer: ClassVar[StorageTracer] = StorageTracer("postgres")
 
     def __init__(self, *, dsn: str, min_size: int = 1, max_size: int = 10) -> None:
         """Configure a pooled repository without opening network connections.
@@ -176,12 +181,15 @@ class PostgresRepository:
         Raises:
             FileNotFoundError: If the graph does not exist.
         """
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn:
-            body = await conn.fetchval("SELECT body FROM methodos_graphs WHERE id = $1", graph_id)
-        if body is None:
-            raise FileNotFoundError(f"graph {graph_id!r} not found")
-        return ProceduralGraph.model_validate_json(body)
+        with self.tracer.span("load_graph", graph_id=graph_id):
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn:
+                body = await conn.fetchval(
+                    "SELECT body FROM methodos_graphs WHERE id = $1", graph_id
+                )
+            if body is None:
+                raise FileNotFoundError(f"graph {graph_id!r} not found")
+            return ProceduralGraph.model_validate_json(body)
 
     async def save_graph(self, graph: ProceduralGraph) -> None:
         """Upsert a graph and advance its revision atomically.
@@ -189,24 +197,27 @@ class PostgresRepository:
         Args:
             graph: Graph to store; its `revision` is updated in place.
         """
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn, conn.transaction():
-            current = await conn.fetchrow(
-                "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph.id
+        with self.tracer.span("save_graph", graph_id=graph.id):
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph.id
+                )
+                graph.revision = 0 if current is None else int(current["revision"]) + 1
+                await conn.execute(
+                    """INSERT INTO methodos_graphs (id, schema_version, revision, body, updated_at)
+                        VALUES ($1, $2, $3, $4, $5)
+                        ON CONFLICT (id) DO UPDATE SET schema_version = EXCLUDED.schema_version,
+                        revision = EXCLUDED.revision, body = EXCLUDED.body, updated_at = EXCLUDED.updated_at""",
+                    graph.id,
+                    graph.schema_version,
+                    graph.revision,
+                    graph.model_dump_json(),
+                    time.time(),
+                )
+            logger.info(
+                "graph_saved", backend="postgres", graph_id=graph.id, revision=graph.revision
             )
-            graph.revision = 0 if current is None else int(current["revision"]) + 1
-            await conn.execute(
-                """INSERT INTO methodos_graphs (id, schema_version, revision, body, updated_at)
-                    VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT (id) DO UPDATE SET schema_version = EXCLUDED.schema_version,
-                    revision = EXCLUDED.revision, body = EXCLUDED.body, updated_at = EXCLUDED.updated_at""",
-                graph.id,
-                graph.schema_version,
-                graph.revision,
-                graph.model_dump_json(),
-                time.time(),
-            )
-        logger.info("graph_saved", backend="postgres", graph_id=graph.id, revision=graph.revision)
 
     async def save_graph_if_revision(
         self, graph: ProceduralGraph, expected_revision: int
@@ -224,34 +235,35 @@ class PostgresRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the stored revision differs.
         """
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn, conn.transaction():
-            current = await conn.fetchrow(
-                "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph.id
-            )
-            if current is None:
-                raise FileNotFoundError(f"graph {graph.id!r} not found")
-            revision = int(current["revision"])
-            if revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="postgres",
-                    graph_id=graph.id,
-                    expected_revision=expected_revision,
-                    current_revision=revision,
+        with self.tracer.span("save_graph_if_revision", graph_id=graph.id):
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph.id
                 )
-            updated = graph.model_copy(update={"revision": revision + 1})
-            await conn.execute(
-                "UPDATE methodos_graphs SET schema_version = $1, revision = $2, body = $3, updated_at = $4 WHERE id = $5",
-                updated.schema_version,
-                updated.revision,
-                updated.model_dump_json(),
-                time.time(),
-                graph.id,
+                if current is None:
+                    raise FileNotFoundError(f"graph {graph.id!r} not found")
+                revision = int(current["revision"])
+                if revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="postgres",
+                        graph_id=graph.id,
+                        expected_revision=expected_revision,
+                        current_revision=revision,
+                    )
+                updated = graph.model_copy(update={"revision": revision + 1})
+                await conn.execute(
+                    "UPDATE methodos_graphs SET schema_version = $1, revision = $2, body = $3, updated_at = $4 WHERE id = $5",
+                    updated.schema_version,
+                    updated.revision,
+                    updated.model_dump_json(),
+                    time.time(),
+                    graph.id,
+                )
+            logger.info(
+                "graph_saved", backend="postgres", graph_id=updated.id, revision=updated.revision
             )
-        logger.info(
-            "graph_saved", backend="postgres", graph_id=updated.id, revision=updated.revision
-        )
-        return updated
+            return updated
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Create a graph atomically without replacing an existing graph.
@@ -262,20 +274,23 @@ class PostgresRepository:
         Raises:
             GraphAlreadyExistsError: If the id is taken.
         """
-        pool = await self.postgres.open()
-        try:
-            async with pool.acquire() as conn:
-                await conn.execute(
-                    "INSERT INTO methodos_graphs (id, schema_version, revision, body, updated_at) VALUES ($1, $2, $3, $4, $5)",
-                    graph.id,
-                    graph.schema_version,
-                    graph.revision,
-                    graph.model_dump_json(),
-                    time.time(),
-                )
-        except ASYNCPG.load().exceptions.UniqueViolationError as exc:
-            raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
-        logger.info("graph_created", backend="postgres", graph_id=graph.id, revision=graph.revision)
+        with self.tracer.span("create_graph", graph_id=graph.id):
+            pool = await self.postgres.open()
+            try:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "INSERT INTO methodos_graphs (id, schema_version, revision, body, updated_at) VALUES ($1, $2, $3, $4, $5)",
+                        graph.id,
+                        graph.schema_version,
+                        graph.revision,
+                        graph.model_dump_json(),
+                        time.time(),
+                    )
+            except ASYNCPG.load().exceptions.UniqueViolationError as exc:
+                raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
+            logger.info(
+                "graph_created", backend="postgres", graph_id=graph.id, revision=graph.revision
+            )
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of the current graph.
@@ -321,33 +336,38 @@ class PostgresRepository:
             FileNotFoundError: If the graph does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT body, revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph_id
-            )
-            if row is None:
-                raise FileNotFoundError(f"graph {graph_id!r} not found")
-            revision = int(row["revision"])
-            if expected_revision is not None and revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="postgres",
-                    graph_id=graph_id,
-                    expected_revision=expected_revision,
-                    current_revision=revision,
+        with self.tracer.span("write_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn, conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT body, revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph_id
                 )
-            await conn.execute(
-                """INSERT INTO methodos_snapshots (graph_id, tag, body, ts) VALUES ($1, $2, $3, $4)
-                    ON CONFLICT (graph_id, tag) DO UPDATE SET body = EXCLUDED.body, ts = EXCLUDED.ts""",
-                graph_id,
-                tag,
-                row["body"],
-                time.time(),
+                if row is None:
+                    raise FileNotFoundError(f"graph {graph_id!r} not found")
+                revision = int(row["revision"])
+                if expected_revision is not None and revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="postgres",
+                        graph_id=graph_id,
+                        expected_revision=expected_revision,
+                        current_revision=revision,
+                    )
+                await conn.execute(
+                    """INSERT INTO methodos_snapshots (graph_id, tag, body, ts) VALUES ($1, $2, $3, $4)
+                        ON CONFLICT (graph_id, tag) DO UPDATE SET body = EXCLUDED.body, ts = EXCLUDED.ts""",
+                    graph_id,
+                    tag,
+                    row["body"],
+                    time.time(),
+                )
+            logger.info(
+                "graph_snapshotted",
+                backend="postgres",
+                graph_id=graph_id,
+                tag=tag,
+                revision=revision,
             )
-        logger.info(
-            "graph_snapshotted", backend="postgres", graph_id=graph_id, tag=tag, revision=revision
-        )
 
     async def restore_snapshot(
         self,
@@ -371,49 +391,50 @@ class PostgresRepository:
             FileNotFoundError: If the graph or snapshot does not exist.
             GraphRevisionConflictError: If the current revision differs.
         """
-        StorageComponent.validate(tag, field="tag")
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn, conn.transaction():
-            current = await conn.fetchrow(
-                "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph_id
-            )
-            if current is None:
-                raise FileNotFoundError(f"graph {graph_id!r} not found")
-            current_revision = int(current["revision"])
-            if expected_revision is not None and current_revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="postgres",
-                    graph_id=graph_id,
-                    expected_revision=expected_revision,
-                    current_revision=current_revision,
+        with self.tracer.span("restore_snapshot", graph_id=graph_id):
+            StorageComponent.validate(tag, field="tag")
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn, conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT revision FROM methodos_graphs WHERE id = $1 FOR UPDATE", graph_id
                 )
-            body = await conn.fetchval(
-                "SELECT body FROM methodos_snapshots WHERE graph_id = $1 AND tag = $2",
-                graph_id,
-                tag,
+                if current is None:
+                    raise FileNotFoundError(f"graph {graph_id!r} not found")
+                current_revision = int(current["revision"])
+                if expected_revision is not None and current_revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="postgres",
+                        graph_id=graph_id,
+                        expected_revision=expected_revision,
+                        current_revision=current_revision,
+                    )
+                body = await conn.fetchval(
+                    "SELECT body FROM methodos_snapshots WHERE graph_id = $1 AND tag = $2",
+                    graph_id,
+                    tag,
+                )
+                if body is None:
+                    raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
+                restored = ProceduralGraph.model_validate_json(body).model_copy(
+                    update={"id": graph_id, "revision": current_revision + 1}
+                )
+                await conn.execute(
+                    "UPDATE methodos_graphs SET schema_version = $1, revision = $2, "
+                    "body = $3, updated_at = $4 WHERE id = $5",
+                    restored.schema_version,
+                    restored.revision,
+                    restored.model_dump_json(),
+                    time.time(),
+                    graph_id,
+                )
+            logger.info(
+                "graph_restored",
+                backend="postgres",
+                graph_id=graph_id,
+                tag=tag,
+                revision=restored.revision,
             )
-            if body is None:
-                raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
-            restored = ProceduralGraph.model_validate_json(body).model_copy(
-                update={"id": graph_id, "revision": current_revision + 1}
-            )
-            await conn.execute(
-                "UPDATE methodos_graphs SET schema_version = $1, revision = $2, "
-                "body = $3, updated_at = $4 WHERE id = $5",
-                restored.schema_version,
-                restored.revision,
-                restored.model_dump_json(),
-                time.time(),
-                graph_id,
-            )
-        logger.info(
-            "graph_restored",
-            backend="postgres",
-            graph_id=graph_id,
-            tag=tag,
-            revision=restored.revision,
-        )
-        return restored
+            return restored
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append a trajectory, enforcing the graph foreign key.
@@ -426,19 +447,20 @@ class PostgresRepository:
         Raises:
             ValueError: If `split` is not a safe storage name.
         """
-        StorageComponent.validate(split, field="split")
-        pool = await self.postgres.open()
-        body = trajectory.to_json()
-        async with pool.acquire() as conn:
-            await conn.execute(
-                "INSERT INTO methodos_trajectories (graph_id, split, score, body, ts) VALUES ($1, $2, $3, $4, $5)",
-                graph_id,
-                split,
-                trajectory.score,
-                body,
-                time.time(),
-            )
-        logger.debug("trajectory_appended", backend="postgres", graph_id=graph_id, split=split)
+        with self.tracer.span("append_trajectory", graph_id=graph_id):
+            StorageComponent.validate(split, field="split")
+            pool = await self.postgres.open()
+            body = trajectory.to_json()
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "INSERT INTO methodos_trajectories (graph_id, split, score, body, ts) VALUES ($1, $2, $3, $4, $5)",
+                    graph_id,
+                    split,
+                    trajectory.score,
+                    body,
+                    time.time(),
+                )
+            logger.debug("trajectory_appended", backend="postgres", graph_id=graph_id, split=split)
 
     async def append_evolution_event(self, event: EvolutionEvent) -> None:
         """Append an immutable evolution decision.
@@ -446,27 +468,28 @@ class PostgresRepository:
         Args:
             event: Decision to record; its graph must exist.
         """
-        pool = await self.postgres.open()
-        async with pool.acquire() as conn:
-            await conn.execute(
-                "INSERT INTO methodos_evolution_events "
-                "(graph_id, round_index, outcome, current_score, candidate_score, "
-                "edit_count, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                event.graph_id,
-                event.round_index,
-                event.outcome,
-                event.current_score,
-                event.candidate_score,
-                event.edit_count,
-                event.created_at,
+        with self.tracer.span("append_evolution_event", graph_id=event.graph_id):
+            pool = await self.postgres.open()
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "INSERT INTO methodos_evolution_events "
+                    "(graph_id, round_index, outcome, current_score, candidate_score, "
+                    "edit_count, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    event.graph_id,
+                    event.round_index,
+                    event.outcome,
+                    event.current_score,
+                    event.candidate_score,
+                    event.edit_count,
+                    event.created_at,
+                )
+            logger.debug(
+                "evolution_event_appended",
+                backend="postgres",
+                graph_id=event.graph_id,
+                round_index=event.round_index,
+                outcome=event.outcome,
             )
-        logger.debug(
-            "evolution_event_appended",
-            backend="postgres",
-            graph_id=event.graph_id,
-            round_index=event.round_index,
-            outcome=event.outcome,
-        )
 
     async def read_evolution_events(self, graph_id: str) -> AsyncIterator[EvolutionEvent]:
         """Yield evolution decisions oldest first using a server-side cursor.
