@@ -13,11 +13,7 @@ Engineering notes:
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
 import logging
-import time
-from collections import defaultdict, deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Protocol, cast, runtime_checkable
@@ -25,12 +21,9 @@ from typing import Protocol, cast, runtime_checkable
 import structlog
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.middleware.base import RequestResponseEndpoint
-from starlette.types import Message
 
 from methodos import __version__
 from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
@@ -48,13 +41,8 @@ from methodos.llm import (
 )
 from methodos.service.budgets import ScopedBudgetFactory
 from methodos.service.errors import ErrorResponder
-from methodos.service.metrics import (
-    AUTH_FAILURES,
-    EVOLUTION_JOBS,
-    EVOLUTION_WORKER,
-    HTTP_LATENCY,
-    HTTP_REQUESTS,
-)
+from methodos.service.metrics import EVOLUTION_JOBS, EVOLUTION_WORKER
+from methodos.service.middleware import InMemoryRateLimiter, RequestHardeningMiddleware
 from methodos.service.security import ApiKeyAuthenticator, RequestValidator
 from methodos.service.settings import ServiceSettings, TokenBudgetSettings
 from methodos.storage import (
@@ -278,11 +266,6 @@ def create_app(
         roles=settings.api_key_roles,
     )
     tenant_keys = settings.tenant_keys
-    configured_rate_limit = settings.rate_limit_per_minute
-    max_body_bytes = settings.max_body_bytes
-    body_read_timeout = settings.body_read_timeout_seconds
-    request_windows: defaultdict[str, deque[float]] = defaultdict(deque)
-    shared_rate_limiter = backend_repo if isinstance(backend_repo, RateLimiter) else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -308,15 +291,6 @@ def create_app(
     errors = ErrorResponder()
     errors.install(app)
 
-    def harden_response(response: Response, request_id: str) -> Response:
-        """Attach correlation and browser-security headers to every response."""
-        response.headers["x-request-id"] = request_id
-        response.headers["x-content-type-options"] = "nosniff"
-        response.headers["x-frame-options"] = "DENY"
-        response.headers["referrer-policy"] = "no-referrer"
-        response.headers["cache-control"] = "no-store"
-        return response
-
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -333,153 +307,17 @@ def create_app(
             ],
         )
 
-    @app.middleware("http")
-    async def request_hardening(
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        """Attach request correlation and baseline browser security headers."""
-        request_id = RequestValidator.request_id(request.headers.get("x-request-id"))
-        request.state.request_id = request_id
-        started_at = time.perf_counter()
-        original_receive = request._receive
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                declared_length = int(content_length)
-            except ValueError:
-                declared_length = -1
-            if declared_length < 0 or declared_length > max_body_bytes:
-                oversized_response: Response = JSONResponse(
-                    status_code=413,
-                    content=ErrorResponder.payload(
-                        request, "request body is too large", "request_too_large"
-                    ),
-                )
-                HTTP_REQUESTS.labels(request.method, "413").inc()
-                HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                return harden_response(oversized_response, request_id)
-        body = bytearray()
-        while True:
-            try:
-                message = await asyncio.wait_for(original_receive(), body_read_timeout)
-            except TimeoutError:
-                timeout_response: Response = JSONResponse(
-                    status_code=408,
-                    content=ErrorResponder.payload(
-                        request,
-                        "request body read timed out",
-                        "request_timeout",
-                    ),
-                )
-                HTTP_REQUESTS.labels(request.method, "408").inc()
-                HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                return harden_response(timeout_response, request_id)
-            if message["type"] == "http.disconnect":
-                request._receive = original_receive
-                disconnected_response: Response = JSONResponse(
-                    status_code=499,
-                    content=ErrorResponder.payload(
-                        request,
-                        "client disconnected before the request was received",
-                        "client_disconnected",
-                    ),
-                )
-                HTTP_REQUESTS.labels(request.method, "499").inc()
-                HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                return harden_response(disconnected_response, request_id)
-            chunk = message.get("body", b"")
-            if isinstance(chunk, bytes):
-                if len(body) + len(chunk) > max_body_bytes:
-                    oversized_response = JSONResponse(
-                        status_code=413,
-                        content=ErrorResponder.payload(
-                            request, "request body is too large", "request_too_large"
-                        ),
-                    )
-                    HTTP_REQUESTS.labels(request.method, "413").inc()
-                    HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                    return harden_response(oversized_response, request_id)
-                body.extend(chunk)
-            if not message.get("more_body", False):
-                break
-
-        async def replay_body() -> Message:
-            """Replay the bounded body once to downstream request parsing."""
-            request._receive = original_receive
-            return {"type": "http.request", "body": bytes(body), "more_body": False}
-
-        request._receive = replay_body
-        public_path = request.url.path in {
-            "/health",
-            "/ready",
-            "/metrics",
-            "/docs",
-            "/openapi.json",
-            "/redoc",
-        }
-        if configured_rate_limit and not public_path:
-            now = time.monotonic()
-            client_host = request.client.host if request.client else "unknown"
-            rate_key = (
-                hashlib.sha256(request.headers.get("x-api-key", "").encode()).hexdigest()
-                if tenant_keys
-                else client_host
-            )
-            if shared_rate_limiter is not None:
-                allowed, retry_after = await shared_rate_limiter.consume_rate_limit(
-                    hashlib.sha256((rate_key or client_host).encode()).hexdigest(),
-                    configured_rate_limit,
-                )
-            else:
-                window = request_windows[rate_key or client_host]
-                while window and now - window[0] >= 60:
-                    window.popleft()
-                allowed = len(window) < configured_rate_limit
-                retry_after = 60
-                if allowed:
-                    window.append(now)
-            if not allowed:
-                limited_response: Response = JSONResponse(
-                    status_code=429,
-                    content=ErrorResponder.payload(request, "rate limit exceeded", "rate_limited"),
-                    headers={"retry-after": str(retry_after)},
-                )
-                HTTP_REQUESTS.labels(request.method, "429").inc()
-                HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                return harden_response(limited_response, request_id)
-        if authenticator.enabled and not public_path:
-            try:
-                tenant_id = authenticator.authenticate(request)
-            except HTTPException as exc:
-                code = "forbidden" if exc.status_code == 403 else "unauthorized"
-                AUTH_FAILURES.labels(code).inc()
-                auth_response = JSONResponse(
-                    status_code=exc.status_code,
-                    content=ErrorResponder.payload(request, exc.detail, code),
-                    headers={"www-authenticate": "ApiKey"} if exc.status_code == 401 else {},
-                )
-                HTTP_REQUESTS.labels(request.method, str(exc.status_code)).inc()
-                HTTP_LATENCY.labels(request.method).observe(time.perf_counter() - started_at)
-                return harden_response(auth_response, request_id)
-            request.state.tenant_id = tenant_id
-        with request_tracer.start_as_current_span("methodos.http.request") as span:
-            span.set_attribute("http.request.method", request.method)
-            span.set_attribute("url.path", request.url.path)
-            span.set_attribute("methodos.request_id", request_id)
-        response = await call_next(request)
-        HTTP_REQUESTS.labels(request.method, str(response.status_code)).inc()
-        duration = time.perf_counter() - started_at
-        HTTP_LATENCY.labels(request.method).observe(duration)
-        structured_logger.info(
-            "http_request_completed",
-            request_id=request_id,
-            method=request.method,
-            path=request.url.path,
-            status_code=response.status_code,
-            duration_seconds=round(duration, 6),
-        )
-        return harden_response(response, request_id)
+    app.add_middleware(
+        RequestHardeningMiddleware,
+        authenticator=authenticator,
+        rate_limiter=(
+            backend_repo if isinstance(backend_repo, RateLimiter) else InMemoryRateLimiter()
+        ),
+        errors=errors,
+        rate_limit_per_minute=settings.rate_limit_per_minute,
+        max_body_bytes=settings.max_body_bytes,
+        body_read_timeout_seconds=settings.body_read_timeout_seconds,
+    )
 
     def get_repo() -> Repository:
         repo: Repository = app.state.repo
