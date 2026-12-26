@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+from itertools import pairwise
 
 import pytest
 from hypothesis import given, settings
 
 from methodos.domain.analysis import GraphAnalyzer, StructuralIssue
-from methodos.domain.schema import ProceduralGraph, Relation
+from methodos.domain.schema import Node, ProceduralGraph, Relation
 from tests.domain.support import GraphFactory, GraphStrategies
 
 
@@ -234,6 +235,40 @@ class TestRepairCycles:
         assert GraphAnalyzer(repair.graph).has_cycle() is False
         assert len(repair.graph.edges) + len(repair.removed) == len(generated.edges)
         assert bool(repair.removed) is GraphAnalyzer(generated).has_cycle()
+
+
+class TestDeepGraphs:
+    """Traversals handle paths far longer than the interpreter recursion limit."""
+
+    LENGTH = 3000
+
+    @classmethod
+    def chain(cls, *, closed: bool) -> ProceduralGraph:
+        """Build `n0 -> n1 -> ... -> n2999`, optionally closed back into `n0`."""
+        ids = [f"n{index}" for index in range(cls.LENGTH)]
+        pairs = list(pairwise(ids))
+        if closed:
+            pairs.append((ids[-1], ids[0]))
+        return ProceduralGraph(
+            id="g",
+            nodes={node_id: Node(id=node_id) for node_id in ids},
+            edges=[GraphFactory.edge(src, dst) for src, dst in pairs],
+            terminal_ids={ids[-1]},
+        )
+
+    def test_has_cycle_on_long_open_chain(self) -> None:
+        assert GraphAnalyzer(self.chain(closed=False)).has_cycle() is False
+
+    def test_has_cycle_on_long_closed_chain(self) -> None:
+        assert GraphAnalyzer(self.chain(closed=True)).has_cycle() is True
+
+    def test_repair_cycles_on_long_closed_chain(self) -> None:
+        repair = GraphAnalyzer(self.chain(closed=True)).repair_cycles()
+        assert repair.removed == (GraphFactory.edge(f"n{self.LENGTH - 1}", "n0"),)
+
+    def test_validate_on_long_closed_chain(self) -> None:
+        issues = GraphAnalyzer(self.chain(closed=True)).validate(allow_cycles=False)
+        assert [issue.code for issue in issues] == ["cycle_detected"]
 
 
 class TestStructuralIssue:

@@ -8,7 +8,7 @@ cycle-closing (back) edges that the same DFS finds.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -147,16 +147,9 @@ class GraphAnalyzer:
         Returns:
             `True` if the visit reaches a node still on the DFS stack.
         """
-        colors[node_id] = VisitColor.GRAY
-        for following in adjacency.get(node_id, ()):
-            if colors[following] is VisitColor.GRAY:
-                return True
-            if colors[following] is VisitColor.WHITE and self.reaches_gray(
-                following, adjacency, colors
-            ):
-                return True
-        colors[node_id] = VisitColor.BLACK
-        return False
+        pairs: set[tuple[str, str]] = set()
+        self.collect_back_edges(node_id, adjacency, colors, pairs)
+        return bool(pairs)
 
     def cycle_closing_pairs(self) -> set[tuple[str, str]]:
         """Return the `(src, dst)` pairs of the back edges of a deterministic DFS.
@@ -185,6 +178,11 @@ class GraphAnalyzer:
     ) -> None:
         """Depth-first visit of `node_id` that records every back edge.
 
+        The walk keeps an explicit stack of `(node, remaining successors)`
+        frames instead of recursing, so arbitrarily long paths cannot exceed
+        the interpreter recursion limit. Successors are visited in adjacency
+        order, matching a recursive DFS exactly.
+
         Args:
             node_id: Node to visit.
             adjacency: Adjacency map of the graph.
@@ -192,12 +190,18 @@ class GraphAnalyzer:
             pairs: Receives `(src, dst)` of each edge into a node on the stack.
         """
         colors[node_id] = VisitColor.GRAY
-        for following in adjacency.get(node_id, ()):
-            if colors[following] is VisitColor.GRAY:
-                pairs.add((node_id, following))
+        stack: list[tuple[str, Iterator[str]]] = [(node_id, iter(adjacency.get(node_id, ())))]
+        while stack:
+            current, successors = stack[-1]
+            following = next(successors, None)
+            if following is None:
+                colors[current] = VisitColor.BLACK
+                stack.pop()
+            elif colors[following] is VisitColor.GRAY:
+                pairs.add((current, following))
             elif colors[following] is VisitColor.WHITE:
-                self.collect_back_edges(following, adjacency, colors, pairs)
-        colors[node_id] = VisitColor.BLACK
+                colors[following] = VisitColor.GRAY
+                stack.append((following, iter(adjacency.get(following, ()))))
 
     def repair_cycles(self) -> CycleRepair:
         """Return the graph without its cycle-closing edges (paper App. B.6).
