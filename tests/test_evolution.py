@@ -122,6 +122,29 @@ class RefinerScriptLLM(LLMClient):
         return [call for call in self.calls if self.REFINER_MARKER in call]
 
 
+class FailingSecondRefinerLLM(RefinerScriptLLM):
+    """Refiner LLM that answers the first refiner prompt and raises on the next."""
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        user: str,
+        json_schema: type[BaseModel] | None = None,
+        temperature: float = 0.0,
+        budget_scope: str | None = None,
+    ) -> str:
+        if self.REFINER_MARKER in user and self.refiner_calls():
+            raise RuntimeError("provider down")
+        return await super().complete(
+            system=system,
+            user=user,
+            json_schema=json_schema,
+            temperature=temperature,
+            budget_scope=budget_scope,
+        )
+
+
 class EditPayloads:
     """Raw refiner edit payloads."""
 
@@ -892,6 +915,29 @@ class TestEvolutionEngineRun:
         assert loaded.id == result.id
         assert len(repo.evolution_events) == 1
         assert repo.evolution_events[0].outcome == "accepted"
+
+    async def test_persists_accepted_progress_when_a_later_round_raises(self) -> None:
+        repo = InMemoryRepository()
+        graph = await self.seeded(repo)
+        engine = self.engine(FailingSecondRefinerLLM(EditPayloads.verify_step()), repo, k_rounds=3)
+        with capture_logs() as logs, pytest.raises(RuntimeError, match="provider down"):
+            await engine.run(graph)
+        (aborted,) = [entry for entry in logs if entry["event"] == "evolution_aborted"]
+        assert aborted["round_index"] == 2
+        assert aborted["progress_saved"] is True
+        saved = await repo.load_graph(graph.id)
+        assert "verify" in saved.nodes
+        assert saved.revision == graph.revision + 1
+
+    async def test_failed_run_without_accepted_change_saves_nothing(self) -> None:
+        repo = InMemoryRepository()
+        graph = await self.seeded(repo)
+        engine = self.engine(
+            FailingSecondRefinerLLM(EditPayloads.duplicate_node()), repo, k_rounds=2
+        )
+        with pytest.raises(RuntimeError, match="provider down"):
+            await engine.run(graph)
+        assert await repo.load_graph(graph.id) == graph
 
     async def test_persists_versioned_graph_with_compare_and_swap(self, tmp_path: Path) -> None:
         repo = SQLiteRepository(db_path=tmp_path / "evolution.db")

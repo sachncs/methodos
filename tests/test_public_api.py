@@ -43,7 +43,13 @@ class TestPublicApi:
             "Trajectory",
             "__version__",
         ],
-        "methodos.adapter": ["AgentState", "GuidanceCache", "GuidanceKey", "PGAdapter", "Solver"],
+        "methodos.adapter": [
+            "AgentState",
+            "GuidanceCache",
+            "GuidanceKey",
+            "PGAdapter",
+            "Solver",
+        ],
         "methodos.domain": [],
         "methodos.evolution": [
             "AcceptanceGate",
@@ -68,7 +74,10 @@ class TestPublicApi:
             "TraceTail",
             "TrainingStrides",
         ],
-        "methodos.guidance": ["GuidanceGenerator", "GuidancePrompt"],
+        "methodos.guidance": [
+            "GuidanceGenerator",
+            "GuidancePrompt",
+        ],
         "methodos.jobs": [
             "EvolutionJob",
             "EvolutionJobCounts",

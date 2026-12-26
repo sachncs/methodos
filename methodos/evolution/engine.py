@@ -201,8 +201,7 @@ class EvolutionEngine:
             gate=type(self.gate).__name__,
             val_score=state.validation.mean_score,
         )
-        for round_index in range(1, self.rounds + 1):
-            state = await self.run_round(graph.id, round_index, state)
+        state = await self.run_rounds(graph, state)
         logger.info(
             "evolution_finished",
             graph_id=graph.id,
@@ -211,6 +210,39 @@ class EvolutionEngine:
             rejections=len(self.rejection),
         )
         return await self.persist(state.graph, expected_revision=graph.revision)
+
+    async def run_rounds(self, graph: ProceduralGraph, state: EvolutionState) -> EvolutionState:
+        """Run every round, saving accepted progress if a round raises.
+
+        When a round raises after an earlier round replaced the incumbent,
+        the incumbent is saved (with the same compare-and-swap as a finished
+        run) before the exception propagates, so accepted edits survive LLM
+        failures, budget exhaustion and scorer errors.
+
+        Args:
+            graph: Starting graph.
+            state: Incumbent state before the first round.
+
+        Returns:
+            The state after the last round.
+
+        Raises:
+            Exception: Whatever a round raised, after accepted progress is saved.
+        """
+        for round_index in range(1, self.rounds + 1):
+            try:
+                state = await self.run_round(graph.id, round_index, state)
+            except Exception:
+                logger.exception(
+                    "evolution_aborted",
+                    graph_id=graph.id,
+                    round_index=round_index,
+                    progress_saved=state.graph is not graph,
+                )
+                if state.graph is not graph:
+                    await self.persist(state.graph, expected_revision=graph.revision)
+                raise
+        return state
 
     async def run_round(
         self, graph_id: str, round_index: int, state: EvolutionState
