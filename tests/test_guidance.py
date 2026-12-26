@@ -79,6 +79,21 @@ class TestGuidancePromptGraphText(GuidanceTestCase):
         assert "call search with focused query" in text
         assert "don't search with full question" in text
 
+    def test_marks_unconditional_transition(self) -> None:
+        graph = ProceduralGraph(
+            id="g",
+            nodes={"a": Node(id="a"), "b": Node(id="b")},
+            edges=[
+                Edge(
+                    src="a",
+                    dst="b",
+                    relation=Relation.LEADS_TO,
+                    attribute=Attribute(condition=None, guidance="go", pitfalls="none"),
+                )
+            ],
+        )
+        assert "condition: (unconditional)" in self.render(graph)
+
     def test_includes_relation_token(self, graph: ProceduralGraph) -> None:
         assert "--leads_to-->" in self.render(graph)
 

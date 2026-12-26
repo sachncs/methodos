@@ -129,11 +129,13 @@ Allowed edit operations (return as a JSON array of these objects):
 - {"kind": "delete_node", "node_id": "<id>"}
 - {"kind": "add_edge", "edge": {"src": "<id>", "dst": "<id>",
   "relation": "leads_to|requires|replaces",
-  "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}}
+  "attribute": {"condition": "<text>|null", "guidance": "<text>", "pitfalls": "<text>"}}}
 - {"kind": "delete_edge", "src": "<id>", "dst": "<id>"}
 - {"kind": "update_attr", "src": "<id>", "dst": "<id>",
   "relation": "leads_to|requires|replaces",
-  "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}
+  "attribute": {"condition": "<text>|null", "guidance": "<text>", "pitfalls": "<text>"}}
+
+Use a null condition for an unconditional transition.
 
 Deletions apply before additions: delete_edge removes every edge from src to \
 dst whatever its relation, so re-add any transition between the same \

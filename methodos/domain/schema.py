@@ -37,14 +37,14 @@ class Relation(StrEnum):
 class Attribute(BaseModel):
     """Textual attributes attached to every edge.
 
-    condition: when this transition applies
+    condition: when this transition applies; null for an unconditional transition
     guidance: how to proceed along this transition
     pitfalls: what to avoid when taking this transition
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    condition: str = Field(min_length=1, max_length=2000)
+    condition: str | None = Field(default=None, min_length=1, max_length=2000)
     guidance: str = Field(min_length=1, max_length=2000)
     pitfalls: str = Field(min_length=1, max_length=2000)
 

@@ -564,16 +564,23 @@
           'description': '''
             Textual attributes attached to every edge.
             
-            condition: when this transition applies
+            condition: when this transition applies; null for an unconditional transition
             guidance: how to proceed along this transition
             pitfalls: what to avoid when taking this transition
           ''',
           'properties': dict({
             'condition': dict({
-              'maxLength': 2000,
-              'minLength': 1,
+              'anyOf': list([
+                dict({
+                  'maxLength': 2000,
+                  'minLength': 1,
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
               'title': 'Condition',
-              'type': 'string',
             }),
             'guidance': dict({
               'maxLength': 2000,
@@ -589,7 +596,6 @@
             }),
           }),
           'required': list([
-            'condition',
             'guidance',
             'pitfalls',
           ]),

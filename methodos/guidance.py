@@ -84,7 +84,7 @@ Respond with the guidance paragraph only. No preamble, no JSON, no markdown.
             f"# Edges ({len(self.graph.edges)}):",
             *(
                 f"  - {edge.src} --{edge.relation.value}--> {edge.dst}\n"
-                f"      condition: {edge.attribute.condition}\n"
+                f"      condition: {edge.attribute.condition or '(unconditional)'}\n"
                 f"      guidance:   {edge.attribute.guidance}\n"
                 f"      pitfalls:   {edge.attribute.pitfalls}"
                 for edge in self.graph.edges

@@ -69,6 +69,39 @@ class TestAttribute:
         with pytest.raises(ValidationError):
             Attribute.model_validate({"condition": "x"})
 
+    def test_null_condition_marks_unconditional_transition(self) -> None:
+        attr = Attribute.model_validate({"condition": None, "guidance": "y", "pitfalls": "z"})
+        assert attr.condition is None
+
+    def test_condition_defaults_to_null(self) -> None:
+        assert Attribute(guidance="y", pitfalls="z").condition is None
+
+    def test_null_condition_round_trips_through_json(self) -> None:
+        graph = ProceduralGraph(
+            id="g",
+            nodes={"a": Node(id="a"), "b": Node(id="b")},
+            edges=[
+                Edge(
+                    src="a",
+                    dst="b",
+                    relation=Relation.LEADS_TO,
+                    attribute=Attribute(guidance="y", pitfalls="z"),
+                )
+            ],
+        )
+        assert ProceduralGraph.model_validate_json(graph.model_dump_json()) == graph
+
+    def test_legacy_json_with_string_condition_loads(self) -> None:
+        legacy = (
+            '{"id": "g", "schema_version": 1, "revision": 3, '
+            '"nodes": {"a": {"id": "a", "description": ""}, "b": {"id": "b", "description": ""}}, '
+            '"edges": [{"src": "a", "dst": "b", "relation": "leads_to", '
+            '"attribute": {"condition": "c", "guidance": "g", "pitfalls": "p"}}], '
+            '"terminal_ids": ["b"], "metadata": {}}'
+        )
+        graph = ProceduralGraph.model_validate_json(legacy)
+        assert graph.edges[0].attribute.condition == "c"
+
 
 class TestNode:
     """Node id validation and field constraints."""
