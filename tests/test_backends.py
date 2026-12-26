@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,23 @@ class CountingPoolFactory:
     async def __call__(self, **kwargs: Any) -> Any:
         self.calls += 1
         return await self.create_pool(**kwargs)
+
+
+class BarrierSchemaApplier:
+    """Applies one schema from several threads released together."""
+
+    def __init__(self, database: SqliteDatabase, threads: int) -> None:
+        self.database = database
+        self.barrier = threading.Barrier(threads)
+
+    def __call__(self, index: int) -> int:
+        del index
+        self.barrier.wait()
+        self.database.apply_schema(
+            ["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"],
+            added_columns={"items": {"label": "TEXT", "count": "INTEGER NOT NULL DEFAULT 0"}},
+        )
+        return 1
 
 
 class TestOptionalDependency:
@@ -94,6 +113,31 @@ class TestSqliteDatabase:
         with database.connect() as connection:
             assert connection.execute("SELECT version FROM schema_meta").fetchone()[0] == 1
             assert SqliteDatabase.column_names(connection, "notes") == {"body"}
+
+    def test_apply_schema_rolls_back_entirely_when_a_migration_fails(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        runner = MigrationRunner(
+            (Migration(version=1, statements=("CREATE TABLE notes (body TEXT)", "BROKEN SQL")),)
+        )
+        statements = ("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)",)
+        with pytest.raises(sqlite3.OperationalError, match="BROKEN"):
+            database.apply_schema(statements, migrations=runner)
+        with database.connect() as connection:
+            tables = {
+                row["name"]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+        assert tables == set()
+
+    def test_concurrent_apply_schema_adds_each_column_once(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        database.apply_schema(["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"])
+        threads = 8
+        applier = BarrierSchemaApplier(database, threads)
+        with ThreadPoolExecutor(max_workers=threads) as executor:
+            assert sum(executor.map(applier, range(threads))) == threads
+        with database.connect() as connection:
+            assert SqliteDatabase.column_names(connection, "items") == {"id", "label", "count"}
 
     def test_transaction_commits_on_success(self, tmp_path: Path) -> None:
         database = SqliteDatabase(tmp_path / "x.db")
@@ -197,6 +241,74 @@ class TestPostgresPool:
             assert factory.calls == 1
         finally:
             await pool.close()
+
+    @pytest.mark.postgres
+    async def test_failed_setup_rolls_back_every_statement(self) -> None:
+        dsn = os.environ.get("METHODOS_POSTGRES_TEST_DSN")
+        if not dsn:
+            pytest.skip("requires METHODOS_POSTGRES_TEST_DSN")
+        cleanup = PostgresPool(dsn=dsn, statements=("DROP TABLE IF EXISTS pytest_backends_atomic",))
+        try:
+            await cleanup.open()
+            failing = PostgresPool(
+                dsn=dsn,
+                statements=(
+                    "CREATE TABLE pytest_backends_atomic (body TEXT)",
+                    "SELECT * FROM pytest_no_such_table",
+                ),
+            )
+            with pytest.raises(Exception, match="pytest_no_such_table"):
+                await failing.open()
+            opened = await cleanup.open()
+            async with opened.acquire() as connection:
+                assert (
+                    await connection.fetchval("SELECT to_regclass('pytest_backends_atomic')")
+                    is None
+                )
+        finally:
+            await cleanup.close()
+
+    @pytest.mark.postgres
+    async def test_concurrent_setup_applies_migrations_once(self) -> None:
+        dsn = os.environ.get("METHODOS_POSTGRES_TEST_DSN")
+        if not dsn:
+            pytest.skip("requires METHODOS_POSTGRES_TEST_DSN")
+        cleanup = PostgresPool(
+            dsn=dsn,
+            statements=(
+                "DROP TABLE IF EXISTS pytest_backends_race_meta",
+                "DROP TABLE IF EXISTS pytest_backends_race_notes",
+            ),
+        )
+        runner = MigrationRunner(
+            (
+                Migration(
+                    version=1, statements=("CREATE TABLE pytest_backends_race_notes (b TEXT)",)
+                ),
+            )
+        )
+        pools = [
+            PostgresPool(
+                dsn=dsn,
+                statements=(
+                    "CREATE TABLE IF NOT EXISTS pytest_backends_race_meta (version INTEGER NOT NULL)",
+                ),
+                migrations=runner,
+                metadata_table="pytest_backends_race_meta",
+            )
+            for _ in range(4)
+        ]
+        try:
+            opened = await cleanup.open()
+            await asyncio.gather(*(pool.open() for pool in pools))
+            async with opened.acquire() as connection:
+                assert await connection.fetch("SELECT version FROM pytest_backends_race_meta") == [
+                    (1,)
+                ]
+                await connection.execute("DROP TABLE pytest_backends_race_meta")
+                await connection.execute("DROP TABLE pytest_backends_race_notes")
+        finally:
+            await asyncio.gather(*(pool.close() for pool in (cleanup, *pools)))
 
     @pytest.mark.postgres
     async def test_failed_setup_closes_pool(self) -> None:

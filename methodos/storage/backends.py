@@ -9,9 +9,11 @@ queries:
   explains which `methodos[extra]` to install when it is missing.
 - `SqliteDatabase`: opens short-lived, contention-safe SQLite connections,
   runs immediate write transactions that commit or roll back as one unit, and
-  applies idempotent schema statements and additive column migrations.
+  applies idempotent schema statements, additive column migrations and
+  versioned migrations in one such transaction.
 - `PostgresPool`: lazily opens one asyncpg pool, applies schema statements and
-  versioned migrations once, and closes itself if that setup fails.
+  versioned migrations once in a transaction serialized by an advisory lock,
+  and closes itself if that setup fails.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, ClassVar
 
 import structlog
 
@@ -156,6 +158,11 @@ class SqliteDatabase:
     ) -> None:
         """Create tables idempotently, then add missing columns and migrate.
 
+        Everything runs in one `BEGIN IMMEDIATE` transaction, so concurrent
+        processes apply the schema one at a time, each reading the columns
+        and the schema version under the write lock, and a failure leaves the
+        database untouched.
+
         Args:
             statements: `CREATE ... IF NOT EXISTS` statements, run in order.
             added_columns: `{table: {column: column_definition}}` for columns
@@ -163,7 +170,7 @@ class SqliteDatabase:
             migrations: Versioned migrations tracked in `metadata_table`.
             metadata_table: Single-row table holding the schema version.
         """
-        with self.connect() as connection:
+        with self.transaction() as connection:
             for statement in statements:
                 connection.execute(statement)
             for table, columns in (added_columns or {}).items():
@@ -200,7 +207,11 @@ class PostgresPool:
         max_size: Maximum pooled connections.
         pool: The open asyncpg pool, or `None` before first use.
         open_lock: Serializes first-use pool creation and schema setup.
+        SCHEMA_LOCK_KEY: Postgres advisory lock key held while any methodos
+            schema is set up, so concurrent processes migrate one at a time.
     """
+
+    SCHEMA_LOCK_KEY: ClassVar[int] = int.from_bytes(b"methodos", "big")
 
     def __init__(
         self,
@@ -272,24 +283,40 @@ class PostgresPool:
             dsn=self.dsn, min_size=self.min_size, max_size=self.max_size
         )
         try:
-            async with pool.acquire() as connection:
-                for statement in self.statements:
-                    await connection.execute(statement)
-                if self.migrations is not None:
-                    version = await connection.fetchval(
-                        f"SELECT version FROM {self.metadata_table} LIMIT 1"
-                    )
-                    await self.migrations.apply_asyncpg(
-                        connection,
-                        0 if version is None else int(version),
-                        metadata_table=self.metadata_table,
-                    )
+            async with pool.acquire() as connection, connection.transaction():
+                await self.apply_schema(connection)
         except BaseException:
             logger.exception("postgres_schema_setup_failed", min_size=self.min_size)
             pool.terminate()
             raise
         logger.info("postgres_pool_opened", min_size=self.min_size, max_size=self.max_size)
         return pool
+
+    async def apply_schema(self, connection: Any) -> None:
+        """Run the schema statements and pending migrations on `connection`.
+
+        The caller owns the surrounding transaction. A transaction-scoped
+        advisory lock serializes setup across processes, so the schema
+        version is read only once every earlier setup has committed.
+
+        Args:
+            connection: An asyncpg connection inside an open transaction.
+
+        Raises:
+            MigrationError: If the stored schema version is unsupported.
+        """
+        await connection.execute("SELECT pg_advisory_xact_lock($1)", self.SCHEMA_LOCK_KEY)
+        for statement in self.statements:
+            await connection.execute(statement)
+        if self.migrations is not None:
+            version = await connection.fetchval(
+                f"SELECT version FROM {self.metadata_table} LIMIT 1"
+            )
+            await self.migrations.apply_asyncpg(
+                connection,
+                0 if version is None else int(version),
+                metadata_table=self.metadata_table,
+            )
 
     async def close(self) -> None:
         """Close the pool if it is open."""
