@@ -29,11 +29,10 @@ jobs:
       - name: Sync runtime dependencies
         run: uv sync --frozen
 
-      - name: Create recovery canary
+      - name: Choose recovery database path
         run: |
-          drill_database="$(mktemp)"
+          drill_database="$(mktemp -u).db"
           echo "DRILL_DATABASE=${drill_database}" >> "$GITHUB_ENV"
-          uv run python -c 'import asyncio, sys; from methodos.repo import SQLiteRepository; from methodos.schema import Node, ProceduralGraph; repository = SQLiteRepository(db_path=sys.argv[1]); asyncio.run(repository.save_graph(ProceduralGraph(id="scheduled-canary", nodes={"start": Node(id="start")}, terminal_ids={"start"})))' "$drill_database"
 
       - name: Verify backup and restore
-        run: uv run python scripts/sqlite_restore_drill.py "$DRILL_DATABASE" --graph-id scheduled-canary
+        run: uv run python scripts/sqlite_restore_drill.py "$DRILL_DATABASE" --graph-id scheduled-canary --seed
