@@ -13,14 +13,8 @@ from pydantic import BaseModel
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
-from methodos.evolution import (
-    REFINER_SYSTEM_PROMPT,
-    EvolutionEngine,
-    RejectionMemory,
-    propose_edits,
-    tail_concat,
-    validate_candidate,
-)
+from methodos.evolution import EvolutionEngine, RejectionMemory, validate_candidate
+from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
     ActionExecutor,
     NullActionExecutor,
@@ -39,17 +33,17 @@ from tests.conftest import (
 )
 
 # ----------------------------------------------------------------------------
-# tail_concat
+# TraceTail
 # ----------------------------------------------------------------------------
 
 
-class TestTailConcat:
+class TestTraceTail:
     def test_empty_traces(self) -> None:
-        assert tail_concat([], max_tokens=100) == ""
+        assert TraceTail(max_tokens=100).render([]) == ""
 
     def test_under_budget_returns_all(self) -> None:
         t = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
-        text = tail_concat([t], max_tokens=1000)
+        text = TraceTail(max_tokens=1000).render([t])
         assert "Task: q" in text
         assert "A: a" in text
         assert "O: b" in text
@@ -58,14 +52,14 @@ class TestTailConcat:
         # Build a long trajectory.
         steps = tuple((f"a{i}", f"o{i}") for i in range(1000))
         t = Trajectory(task=Task(query="q"), steps=steps, score=1.0)
-        text = tail_concat([t], max_tokens=10)  # char_budget = 40
+        text = TraceTail(max_tokens=10).render([t])  # char_budget = 40
         assert "Task: q" not in text  # truncated from beginning
         # Last step should be preserved
         assert "a999" in text
 
     def test_zero_max_tokens_returns_empty(self) -> None:
         t = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
-        assert tail_concat([t], max_tokens=0) == ""
+        assert TraceTail(max_tokens=0).render([t]) == ""
 
 
 # ----------------------------------------------------------------------------
@@ -213,11 +207,11 @@ class TestRolloutRunner:
 
 
 # ----------------------------------------------------------------------------
-# propose_edits
+# Refiner
 # ----------------------------------------------------------------------------
 
 
-class TestProposeEdits:
+class TestRefiner:
     async def test_parses_valid_json(self) -> None:
         edits_json = json.dumps(
             [
@@ -239,8 +233,7 @@ class TestProposeEdits:
         )
         llm = ScriptedLLM(responses=[edits_json])
         graph = make_sample_graph()
-        result = await propose_edits(
-            llm=llm,
+        result = await Refiner(llm=llm).propose(
             graph=graph,
             traces=[],
             rejected=[],
@@ -251,8 +244,7 @@ class TestProposeEdits:
 
     async def test_strips_markdown_fences(self) -> None:
         fenced = '```json\n[{"kind": "add_node", "node": {"id": "v"}}]\n```'
-        result = await propose_edits(
-            llm=ScriptedLLM(responses=[fenced]),
+        result = await Refiner(llm=ScriptedLLM(responses=[fenced])).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
@@ -261,8 +253,7 @@ class TestProposeEdits:
 
     async def test_invalid_json_returns_empty(self) -> None:
         llm = ScriptedLLM(responses=["not json at all"])
-        result = await propose_edits(
-            llm=llm,
+        result = await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
@@ -271,8 +262,7 @@ class TestProposeEdits:
 
     async def test_non_list_returns_empty(self) -> None:
         llm = ScriptedLLM(responses=['{"not": "a list"}'])
-        result = await propose_edits(
-            llm=llm,
+        result = await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
@@ -291,8 +281,7 @@ class TestProposeEdits:
                 )
             ]
         )
-        result = await propose_edits(
-            llm=llm,
+        result = await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
@@ -313,8 +302,7 @@ class TestProposeEdits:
                 )
             ]
         )
-        result = await propose_edits(
-            llm=llm,
+        result = await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
@@ -324,8 +312,7 @@ class TestProposeEdits:
     async def test_prompt_includes_graph_and_traces(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
         t = Trajectory(task=Task(query="Q"), steps=(("a", "b"),), score=1.0)
-        await propose_edits(
-            llm=llm,
+        await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[t],
             rejected=[],
@@ -339,8 +326,7 @@ class TestProposeEdits:
     async def test_prompt_includes_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
         rejection_edit = EditAddNode(node=Node(id="rej"))
-        await propose_edits(
-            llm=llm,
+        await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[(rejection_edit, 0.3)],
@@ -351,13 +337,12 @@ class TestProposeEdits:
 
     async def test_system_prompt_is_set(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        await propose_edits(
-            llm=llm,
+        await Refiner(llm=llm).propose(
             graph=make_sample_graph(),
             traces=[],
             rejected=[],
         )
-        assert llm.calls[0]["system"] == REFINER_SYSTEM_PROMPT
+        assert llm.calls[0]["system"] == Refiner.SYSTEM_PROMPT
 
 
 # ----------------------------------------------------------------------------
@@ -771,10 +756,50 @@ class TestEvolutionEngineRun:
         assert repo.evolution_events[0].outcome == "rejected_score"
 
 
+class TestRefinerResponseParser:
+    """`RefinerResponseParser.parse` edge cases."""
+
+    def test_fence_without_newline_is_not_json(self) -> None:
+        assert RefinerResponseParser().parse("```[]```") == []
+
+    def test_non_dict_items_are_skipped(self) -> None:
+        raw = json.dumps([1, "x", {"kind": "delete_node", "node_id": "a"}])
+        edits = RefinerResponseParser().parse(raw)
+        assert [edit.kind for edit in edits] == ["delete_node"]
+
+    def test_every_edit_kind_parses(self) -> None:
+        attribute = {"condition": "c", "guidance": "g", "pitfalls": "p"}
+        raw = json.dumps(
+            [
+                {"kind": "add_node", "node": {"id": "a"}},
+                {"kind": "delete_node", "node_id": "a"},
+                {
+                    "kind": "add_edge",
+                    "edge": {
+                        "src": "a",
+                        "dst": "b",
+                        "relation": "leads_to",
+                        "attribute": attribute,
+                    },
+                },
+                {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"},
+                {
+                    "kind": "update_attr",
+                    "src": "a",
+                    "dst": "b",
+                    "relation": "replaces",
+                    "attribute": attribute,
+                },
+            ]
+        )
+        kinds = [edit.kind for edit in RefinerResponseParser().parse(raw)]
+        assert kinds == ["add_node", "delete_node", "add_edge", "delete_edge", "update_attr"]
+
+
 class TestRefinerSystemPrompt:
     def test_prompt_mentions_required_keys(self) -> None:
-        assert "JSON" in REFINER_SYSTEM_PROMPT
-        assert "add_node" in REFINER_SYSTEM_PROMPT
-        assert "add_edge" in REFINER_SYSTEM_PROMPT
-        assert "leads_to" in REFINER_SYSTEM_PROMPT
-        assert "attribute" in REFINER_SYSTEM_PROMPT
+        assert "JSON" in Refiner.SYSTEM_PROMPT
+        assert "add_node" in Refiner.SYSTEM_PROMPT
+        assert "add_edge" in Refiner.SYSTEM_PROMPT
+        assert "leads_to" in Refiner.SYSTEM_PROMPT
+        assert "attribute" in Refiner.SYSTEM_PROMPT

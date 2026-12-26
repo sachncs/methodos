@@ -21,26 +21,16 @@ Engineering:
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from collections import deque
-from collections.abc import Iterable, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from methodos.adapter import Solver
 from methodos.domain.analysis import GraphAnalyzer
-from methodos.domain.edits import (
-    Edit,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteEdge,
-    EditDeleteNode,
-    EditUpdateAttr,
-    GraphEditor,
-)
+from methodos.domain.edits import Edit, GraphEditor
 from methodos.domain.schema import ProceduralGraph
-from methodos.domain.text import TokenTail
+from methodos.evolution.refiner import Refiner
 from methodos.evolution.rollout import ActionExecutor, NullActionExecutor, RolloutRunner
 from methodos.llm import LLMClient
 from methodos.storage import (
@@ -53,126 +43,6 @@ from methodos.storage import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-REFINER_SYSTEM_PROMPT: str = """\
-You are a procedural-graph refiner. Given successful and failed execution \
-traces of an agent on a task, propose edits to the procedural graph that \
-will reduce future failures.
-
-Allowed edit operations (return as a JSON array of these objects):
-- {"kind": "add_node", "node": {"id": "<id>", "description": "<text>"}}
-- {"kind": "delete_node", "node_id": "<id>"}
-- {"kind": "add_edge", "edge": {"src": "<id>", "dst": "<id>",
-  "relation": "leads_to|requires|replaces",
-  "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}}
-- {"kind": "delete_edge", "src": "<id>", "dst": "<id>", "relation": "leads_to|requires|replaces"}
-- {"kind": "update_attr", "src": "<id>", "dst": "<id>",
-  "relation": "leads_to|requires|replaces",
-  "attribute": {"condition": "<text>", "guidance": "<text>", "pitfalls": "<text>"}}
-
-Constraints:
-- All referenced nodes must exist (or be added in the same proposal).
-- Every edge must reference real nodes.
-- Edits must be minimal and targeted; do not propose large rewrites.
-- The agent's reasoning freedom must be preserved.
-
-Return ONLY the JSON array. No prose, no markdown fences.
-"""
-
-
-def tail_concat(traces: Iterable[Trajectory], max_tokens: int) -> str:
-    """Concatenate trajectories preserving the END (paper's `Tail_{L_max}`)."""
-    if max_tokens <= 0:
-        return ""
-    chunks: list[str] = []
-    for traj in traces:
-        chunks.append(f"# Task: {traj.task.query} | score: {traj.score}\n")
-        for action, obs in traj.steps:
-            chunks.append(f"  A: {action}\n  O: {obs}\n")
-    return TokenTail(max_tokens=max_tokens).truncate("\n".join(chunks))
-
-
-async def propose_edits(
-    *,
-    llm: LLMClient,
-    graph: ProceduralGraph,
-    traces: Sequence[Trajectory],
-    rejected: Sequence[tuple[Edit, float]],
-    context_tokens: int = 6000,
-) -> list[Edit]:
-    """Ask the LLM refiner to propose edits to the graph."""
-    tail_text = tail_concat(traces, max_tokens=context_tokens)
-    rejected_text = (
-        "\n".join(
-            f"REJECTED: {edit.model_dump_json()} (val_score={val_score:.3f})"
-            for edit, val_score in rejected
-        )
-        or "(no rejected edits yet)"
-    )
-
-    user_prompt = (
-        f"# Current graph (id={graph.id}, "
-        f"{len(graph.nodes)} nodes, {len(graph.edges)} edges)\n"
-        f"{graph.model_dump_json(indent=2)}\n\n"
-        f"# Recent trajectories (newest at the end)\n{tail_text}\n\n"
-        f"# Rejection history\n{rejected_text}\n\n"
-        "Propose a JSON array of edits."
-    )
-
-    raw = await llm.complete(
-        system=REFINER_SYSTEM_PROMPT,
-        user=user_prompt,
-        temperature=0.0,
-    )
-
-    payload = parse_refiner_response(raw, logger)
-    edits: list[Edit] = []
-    for item in payload:
-        edits.extend(item_to_edit(item))
-    return edits
-
-
-def parse_refiner_response(raw: str, log: logging.Logger) -> list[dict[str, Any]]:
-    """Parse the refiner's JSON response, stripping markdown fences if present."""
-    text = raw.strip()
-    if text.startswith("```"):
-        first_nl = text.find("\n")
-        if first_nl != -1:
-            text = text[first_nl + 1 :]
-        if text.endswith("```"):
-            text = text[:-3]
-    text = text.strip()
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        log.warning("refiner returned non-JSON: %s", text[:200])
-        return []
-    if not isinstance(payload, list):
-        log.warning("refiner returned non-list: %s", type(payload).__name__)
-        return []
-    return [item for item in payload if isinstance(item, dict)]
-
-
-def item_to_edit(item: dict[str, Any]) -> list[Edit]:
-    """Convert one refiner output dict to 0+ Edit instances."""
-    kind = item.get("kind")
-    try:
-        if kind == "add_node":
-            return [EditAddNode.model_validate(item)]
-        if kind == "delete_node":
-            return [EditDeleteNode.model_validate(item)]
-        if kind == "add_edge":
-            return [EditAddEdge.model_validate(item)]
-        if kind == "delete_edge":
-            return [EditDeleteEdge.model_validate(item)]
-        if kind == "update_attr":
-            return [EditUpdateAttr.model_validate(item)]
-    except Exception as exc:
-        logger.warning("refiner produced malformed edit %r: %s", item, exc)
-        return []
-    logger.warning("unknown edit kind from refiner: %r", kind)
-    return []
 
 
 def validate_candidate(
@@ -281,6 +151,7 @@ class EvolutionEngine:
             max_steps=max_steps,
             action_executor=action_executor or NullActionExecutor(),
         )
+        self.refiner = Refiner(llm=llm, context_tokens=l_max_tokens)
         self.rejection = RejectionMemory(max_size=rejection_memory_size)
 
     async def run(self, graph: ProceduralGraph) -> ProceduralGraph:
@@ -300,12 +171,10 @@ class EvolutionEngine:
         for round_idx in range(1, self.rounds + 1):
             previous_score = current_score
             traces = await self.collect_diagnostic_traces(current)
-            edits = await propose_edits(
-                llm=self.llm,
+            edits = await self.refiner.propose(
                 graph=current,
                 traces=traces,
                 rejected=self.rejection.snapshot(),
-                context_tokens=self.context_tokens,
             )
             candidate = validate_candidate(
                 current,
@@ -400,12 +269,7 @@ class EvolutionEngine:
 
 
 __all__ = [
-    "REFINER_SYSTEM_PROMPT",
     "EvolutionEngine",
     "RejectionMemory",
-    "item_to_edit",
-    "parse_refiner_response",
-    "propose_edits",
-    "tail_concat",
     "validate_candidate",
 ]
