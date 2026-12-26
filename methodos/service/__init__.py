@@ -67,7 +67,7 @@ from methodos.storage import (
     Repository,
     SQLiteRepository,
     StorageComponent,
-    build_repository,
+    StorageSettings,
 )
 
 logger = logging.getLogger(__name__)
@@ -517,7 +517,7 @@ def create_app(
     """Build a FastAPI app wired to the given (or default-built) backend.
 
     Args:
-        repo: Repository implementation. Defaults to `build_repository()`
+        repo: Repository implementation. Defaults to `StorageSettings.from_env().open()`
             which selects based on environment variables.
         llm: LLMClient implementation. Defaults to LiteLLMClient with
             model `gpt-4o-mini` (override via `OPENAI_API_KEY` env var).
@@ -525,7 +525,7 @@ def create_app(
         evolution_worker: optional supervised worker whose liveness is exported
             through `/metrics`.
     """
-    backend_repo: Repository = repo if repo is not None else build_repository()
+    backend_repo: Repository = repo if repo is not None else StorageSettings.from_env().open()
     scoped_budget = _build_scoped_budget(backend_repo) if llm is None else None
     backend_llm: LLMClient = (
         llm

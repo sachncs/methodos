@@ -27,10 +27,10 @@ from methodos.storage import (
     SilentVectorIndex,
     SQLiteRepository,
     SqliteVecIndex,
+    StorageSettings,
     Task,
     Trajectory,
     VectorIndex,
-    build_repository,
 )
 
 
@@ -824,12 +824,12 @@ class TestSQLiteRepository:
 
 
 # ----------------------------------------------------------------------------
-# build_repository factory
+# StorageSettings
 # ----------------------------------------------------------------------------
 
 
-class TestBuildRepository:
-    """`build_repository` selects backend from env vars."""
+class TestStorageSettings:
+    """`StorageSettings` selects the backend from env vars."""
 
     def test_default_returns_sqlite(
         self,
@@ -838,7 +838,7 @@ class TestBuildRepository:
     ) -> None:
         monkeypatch.setenv("PGRAPH_HOME", str(tmp_path))
         monkeypatch.delenv("PGRAPH_BACKEND", raising=False)
-        repo = build_repository()
+        repo = StorageSettings.from_env().open()
         assert isinstance(repo, SQLiteRepository)
 
     def test_filesystem_backend(
@@ -848,7 +848,7 @@ class TestBuildRepository:
     ) -> None:
         monkeypatch.setenv("PGRAPH_HOME", str(tmp_path))
         monkeypatch.setenv("PGRAPH_BACKEND", "filesystem")
-        repo = build_repository()
+        repo = StorageSettings.from_env().open()
         assert isinstance(repo, FilesystemRepository)
 
     def test_unknown_backend_raises(
@@ -859,7 +859,7 @@ class TestBuildRepository:
         monkeypatch.setenv("PGRAPH_HOME", str(tmp_path))
         monkeypatch.setenv("PGRAPH_BACKEND", "bogus")
         with pytest.raises(ValueError, match="unknown PGRAPH_BACKEND"):
-            build_repository()
+            StorageSettings.from_env().open()
 
     def test_postgres_backend_requires_dsn(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -868,7 +868,7 @@ class TestBuildRepository:
         monkeypatch.setenv("PGRAPH_BACKEND", "postgres")
         monkeypatch.delenv("PGRAPH_POSTGRES_DSN", raising=False)
         with pytest.raises(ValueError, match="PGRAPH_POSTGRES_DSN is required"):
-            build_repository()
+            StorageSettings.from_env().open()
 
     def test_postgres_backend_constructs_without_connecting(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -876,8 +876,37 @@ class TestBuildRepository:
         monkeypatch.setenv("PGRAPH_HOME", str(tmp_path))
         monkeypatch.setenv("PGRAPH_BACKEND", "postgres")
         monkeypatch.setenv("PGRAPH_POSTGRES_DSN", "postgresql://localhost/db")
-        repo = build_repository()
+        repo = StorageSettings.from_env().open()
         assert isinstance(repo, PostgresRepository)
+
+    def test_from_env_reads_explicit_mapping(self, tmp_path: Path) -> None:
+        settings = StorageSettings.from_env(
+            {
+                "PGRAPH_BACKEND": "SQLite",
+                "PGRAPH_HOME": str(tmp_path),
+                "PGRAPH_POSTGRES_DSN": " postgresql://x ",
+                "PGRAPH_VEC": "1",
+                "PGRAPH_VEC_DIM": "8",
+            }
+        )
+        assert settings == StorageSettings(
+            backend="sqlite", home=tmp_path, postgres_dsn="postgresql://x", vector_dim=8
+        )
+
+    def test_vector_dim_is_ignored_unless_sqlite_vectors_are_enabled(self, tmp_path: Path) -> None:
+        settings = StorageSettings.from_env(
+            {"PGRAPH_BACKEND": "filesystem", "PGRAPH_VEC": "1", "PGRAPH_VEC_DIM": "bad"}
+        )
+        assert settings.vector_dim is None
+        assert StorageSettings.from_env({"PGRAPH_VEC_DIM": "bad"}).vector_dim is None
+
+    def test_sqlite_vector_index_is_opened_when_enabled(self, tmp_path: Path) -> None:
+        if importlib.util.find_spec("sqlite_vec") is None:
+            pytest.skip("sqlite-vec is not installed")
+        repo = StorageSettings(backend="sqlite", home=tmp_path, vector_dim=4).open()
+        assert isinstance(repo, SQLiteRepository)
+        assert isinstance(repo.vector_index, SqliteVecIndex)
+        assert repo.vector_index.dim == 4
 
     def test_postgres_repository_validates_configuration(self) -> None:
         with pytest.raises(ValueError, match="dsn must not be empty"):

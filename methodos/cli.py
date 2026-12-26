@@ -30,7 +30,7 @@ import uvicorn
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
-from methodos.storage import BackupStore, Repository, Task, build_repository
+from methodos.storage import BackupStore, Repository, StorageSettings, Task
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def main(
 
 def build_repo_from_env() -> Repository:
     """Default repository from environment."""
-    return build_repository()
+    return StorageSettings.from_env().open()
 
 
 @cli.command()

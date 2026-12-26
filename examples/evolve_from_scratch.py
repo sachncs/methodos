@@ -26,7 +26,7 @@ from methodos.domain.schema import (
 )
 from methodos.evolution import EvolutionEngine
 from methodos.llm import LiteLLMClient
-from methodos.storage import Task, build_repository
+from methodos.storage import StorageSettings, Task
 
 
 class LocalAgent:
@@ -58,7 +58,7 @@ async def main() -> None:
         terminal_ids={"answer"},
     )
 
-    repo = build_repository()
+    repo = StorageSettings.from_env().open()
     await repo.save_graph(graph)
     llm = LiteLLMClient(model="gpt-4o-mini")
 

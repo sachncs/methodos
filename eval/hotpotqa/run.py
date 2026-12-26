@@ -15,7 +15,7 @@ from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, download_if_missing, load_task
 from methodos.adapter import AgentState, PGAdapter
 from methodos.domain.schema import ProceduralGraph
 from methodos.llm import LiteLLMClient
-from methodos.storage import Repository, build_repository
+from methodos.storage import Repository, StorageSettings
 
 logger = logging.getLogger(__name__)
 
@@ -140,14 +140,14 @@ async def run_eval(
     """Run a paired with-PG vs without-PG evaluation over HotpotQA.
 
     Args:
-        graph_id: optional graph id to load via `build_repository()`.
+        graph_id: optional graph id to load via `StorageSettings.from_env().open()`.
         n: number of examples to evaluate.
         seed: RNG seed for shuffling the task order.
         model: litellm model identifier for the solver LLM.
         data_dir: directory to store / find HotpotQA JSONL.
         limit: max examples to download on first run.
     """
-    repo: Repository = build_repository()
+    repo: Repository = StorageSettings.from_env().open()
     graph: ProceduralGraph | None = None
     if graph_id is not None:
         try:
