@@ -57,7 +57,9 @@ class NeighborhoodExtractor:
     def extract(self, graph: ProceduralGraph, node_id: str) -> ProceduralGraph:
         """Return `node_id` and every node reachable from it within `hops` steps.
 
-        Edges are kept only when both endpoints are in the neighbourhood, and
+        Nodes keep the graph's insertion order and edges keep their list
+        order, so the rendered subgraph is identical across processes. Edges
+        are kept only when both endpoints are in the neighbourhood, and
         terminals are intersected with it. If `node_id` is not in the graph,
         a copy of the full graph with fallback metadata is returned so
         guidance can still be produced.
@@ -88,7 +90,7 @@ class NeighborhoodExtractor:
         visited = self.reachable(graph, node_id)
         return ProceduralGraph(
             id=graph.id,
-            nodes={key: graph.nodes[key] for key in visited},
+            nodes={key: node for key, node in graph.nodes.items() if key in visited},
             edges=[edge for edge in graph.edges if edge.src in visited and edge.dst in visited],
             terminal_ids=graph.terminal_ids & visited,
             metadata={"parent_graph": graph.id, "root_node": node_id, "hops": self.hops},

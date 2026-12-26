@@ -80,6 +80,16 @@ class TestNeighborhoodExtractor:
         graph = GraphFactory.graph("a", terminals={"a"}, graph_id="g" * 128)
         assert NeighborhoodExtractor(hops=1).extract(graph, "missing").id == "g" * 128
 
+    def test_nodes_follow_graph_insertion_order(self) -> None:
+        leaves = [f"leaf{index}" for index in range(24)]
+        graph = ProceduralGraph(
+            id="g",
+            nodes={node_id: Node(id=node_id) for node_id in ["hub", *leaves]},
+            edges=[GraphFactory.edge("hub", leaf) for leaf in leaves],
+        )
+        sub = NeighborhoodExtractor(hops=1).extract(graph, "hub")
+        assert list(sub.nodes) == ["hub", *leaves]
+
     def test_negative_hops_rejected(self) -> None:
         with pytest.raises(ValueError, match="hops must be non-negative"):
             NeighborhoodExtractor(hops=-1)
