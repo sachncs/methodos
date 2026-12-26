@@ -190,6 +190,22 @@ class EvolutionJobWorker:
         job = await self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return False
+        with structlog.contextvars.bound_contextvars(
+            job_id=job.job_id, graph_id=job.graph_id, tenant_id=job.tenant_id
+        ):
+            await self.process(job)
+        return True
+
+    async def process(self, job: EvolutionJob) -> None:
+        """Execute a claimed job and persist its outcome.
+
+        Args:
+            job: The claimed job.
+
+        Raises:
+            JobLeaseLostError: If the worker lost the job lease mid-execution.
+            asyncio.CancelledError: If the worker is cancelled mid-execution.
+        """
         logger.info(
             "evolution_job_started",
             job_id=job.job_id,
@@ -211,7 +227,7 @@ class EvolutionJobWorker:
                 attempt_count=job.attempt_count,
             )
             await self.record_failure(job)
-            return True
+            return
         await self.store.update(
             job.job_id,
             status="succeeded",
@@ -219,7 +235,6 @@ class EvolutionJobWorker:
             lease_token=job.lease_token,
         )
         logger.info("evolution_job_succeeded", job_id=job.job_id, graph_id=job.graph_id)
-        return True
 
     async def record_cancellation(self, job: EvolutionJob) -> None:
         """Persist that `job` was cancelled, logging rather than raising on failure.

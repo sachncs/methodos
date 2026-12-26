@@ -302,10 +302,31 @@ class RequestHardeningMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        started_at = time.perf_counter()
         request = Request(scope)
         request_id = RequestValidator.request_id(request.headers.get("x-request-id"))
         request.state.request_id = request_id
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(
+            request_id=request_id, method=request.method, path=request.url.path
+        )
+        try:
+            await self.handle(request, receive, send, request_id=request_id)
+        finally:
+            structlog.contextvars.clear_contextvars()
+
+    async def handle(
+        self, request: Request, receive: Receive, send: Send, *, request_id: str
+    ) -> None:
+        """Admit the request and run the application, or answer the rejection.
+
+        Args:
+            request: The incoming request.
+            receive: The server's `receive` callable.
+            send: The server's `send` callable.
+            request_id: Correlation id of the request.
+        """
+        scope = request.scope
+        started_at = time.perf_counter()
         try:
             buffered = await self.admit(request, receive)
         except RequestRejectedError as rejection:
@@ -438,3 +459,4 @@ class RequestHardeningMiddleware:
                 code,
                 {"www-authenticate": "ApiKey"} if exc.status_code == 401 else None,
             ) from exc
+        structlog.contextvars.bind_contextvars(tenant_id=request.state.tenant_id)

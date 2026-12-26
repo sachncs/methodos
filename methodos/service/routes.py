@@ -279,6 +279,7 @@ class GraphRoutes:
         request: Request,
     ) -> ProceduralGraph:
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(request, "reader")
         try:
             return await self.graphs.load(self.authenticator.request_tenant(request), graph_id)
@@ -292,6 +293,7 @@ class GraphRoutes:
         http_request: Request,
     ) -> ProceduralGraph:
         self.authenticator.require_role(http_request, "writer")
+        structlog.contextvars.bind_contextvars(graph_id=request.id)
         tenant_id = self.authenticator.request_tenant(http_request)
         if request.from_graph_id:
             try:
@@ -314,6 +316,7 @@ class GraphRoutes:
         http_request: Request,
     ) -> GuidanceResponse:
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(http_request, "reader")
         try:
             graph = await self.graphs.load(
@@ -348,6 +351,7 @@ class GraphRoutes:
     ) -> ProceduralGraph:
         """Compare-and-swap a graph using its integer `If-Match` revision."""
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(http_request, "writer")
         if graph.id != graph_id:
             raise HTTPException(status_code=422, detail="body graph id does not match path")
@@ -379,6 +383,7 @@ class GraphRoutes:
     ) -> ProceduralGraph:
         """Restore a named graph snapshot with optimistic concurrency control."""
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(http_request, "operator")
         expected_revision = RequestValidator.if_match_revision(if_match)
         try:
@@ -405,6 +410,7 @@ class GraphRoutes:
     ) -> SnapshotResponse:
         """Create an operator-only snapshot guarded by the current revision."""
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(http_request, "operator")
         try:
             StorageComponent.validate(tag, field="tag")
@@ -492,6 +498,7 @@ class EvolutionRoutes:
     ) -> EvolutionJobStatus:
         """Return status for a host-owned evolution job."""
         RequestValidator.graph_id(job_id)
+        structlog.contextvars.bind_contextvars(job_id=job_id)
         self.authenticator.require_role(http_request, "operator")
         if self.runner is None:
             raise HTTPException(status_code=501, detail="evolution runner is not configured")
@@ -514,6 +521,7 @@ class EvolutionRoutes:
         http_request: Request,
     ) -> EvolveResponse:
         RequestValidator.graph_id(graph_id)
+        structlog.contextvars.bind_contextvars(graph_id=graph_id)
         self.authenticator.require_role(http_request, "operator")
         try:
             await self.graphs.load(self.authenticator.request_tenant(http_request), graph_id)
@@ -545,6 +553,7 @@ class EvolutionRoutes:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except JobQuotaExceededError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
+        structlog.contextvars.bind_contextvars(job_id=job_id)
         logger.info(
             "evolution_job_queued",
             request_id=request_id,
