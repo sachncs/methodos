@@ -194,12 +194,22 @@ class EvolutionEngine:
         logger.info(
             "evolution_started",
             graph_id=graph.id,
+            revision=graph.revision,
             rounds=self.rounds,
+            train_size=len(self.train.tasks),
+            val_size=len(self.val),
+            gate=type(self.gate).__name__,
             val_score=state.validation.mean_score,
         )
         for round_index in range(1, self.rounds + 1):
             state = await self.run_round(graph.id, round_index, state)
-        logger.info("evolution_finished", graph_id=graph.id, val_score=state.validation.mean_score)
+        logger.info(
+            "evolution_finished",
+            graph_id=graph.id,
+            rounds=self.rounds,
+            val_score=state.validation.mean_score,
+            rejections=len(self.rejection),
+        )
         return await self.persist(state.graph, expected_revision=graph.revision)
 
     async def run_round(
@@ -215,6 +225,12 @@ class EvolutionEngine:
         Returns:
             The new incumbent when the candidate is accepted, else `state`.
         """
+        logger.info(
+            "evolution_round_started",
+            graph_id=graph_id,
+            round_index=round_index,
+            current_score=state.validation.mean_score,
+        )
         traces = await self.collect_diagnostic_traces(state.graph, round_index)
         edits = await self.refiner.propose(
             graph=state.graph, traces=traces, rejected=self.rejection.snapshot()
@@ -225,7 +241,13 @@ class EvolutionEngine:
         if candidate is None:
             self.rejection.add(Rejection(edits=tuple(edits), diagnostics=prepared.diagnostics))
             await self.record(
-                graph_id, round_index, RoundOutcome.REJECTED_STRUCTURAL, current_score, None, edits
+                graph_id,
+                round_index,
+                RoundOutcome.REJECTED_STRUCTURAL,
+                current_score,
+                None,
+                edits,
+                diagnostics=prepared.diagnostics,
             )
             return state
         validation = await self.evaluate(candidate)
@@ -258,8 +280,12 @@ class EvolutionEngine:
         current_score: float,
         candidate_score: float | None,
         edits: Sequence[Edit],
+        *,
+        diagnostics: Sequence[str] = (),
     ) -> None:
         """Log a round decision and persist it as an evolution event.
+
+        Emits `evolution_round_accepted` or `evolution_round_rejected`.
 
         Args:
             graph_id: Id of the graph being evolved.
@@ -268,15 +294,23 @@ class EvolutionEngine:
             current_score: Incumbent validation score before the round.
             candidate_score: Candidate validation score, if it was evaluated.
             edits: The candidate's edits.
+            diagnostics: Structural-failure diagnostics of a rejected candidate.
         """
+        event = (
+            "evolution_round_accepted"
+            if outcome is RoundOutcome.ACCEPTED
+            else "evolution_round_rejected"
+        )
         logger.info(
-            "evolution_round_decided",
+            event,
             graph_id=graph_id,
             round_index=round_index,
             outcome=outcome.value,
             current_score=current_score,
             candidate_score=candidate_score,
             edit_count=len(edits),
+            edit_kinds=[edit.kind for edit in edits],
+            diagnostics=list(diagnostics),
         )
         await self.repo.append_evolution_event(
             EvolutionEvent(

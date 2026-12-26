@@ -83,7 +83,10 @@ class RejectionMemory:
                 because an empty proposal carries no evidence for the refiner.
         """
         if not rejection.edits:
+            logger.debug("rejection_skipped_empty", val_score=rejection.val_score)
             return
+        if len(self.store) == self.max_size:
+            logger.debug("rejection_evicted", max_size=self.max_size)
         self.store.append(rejection)
         logger.debug(
             "rejection_recorded",

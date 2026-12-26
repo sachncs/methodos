@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
 from pydantic import BaseModel
+from structlog.testing import capture_logs
 
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
@@ -912,3 +913,95 @@ class TestEvolutionEngineRun:
         (rejection,) = engine.rejection.snapshot()
         assert rejection.val_score == 0.0
         assert [edit.kind for edit in rejection.edits] == ["add_node", "add_edge", "add_edge"]
+
+
+class TestEvolutionEvents:
+    """Every state change of Algorithm 1 emits a structured event."""
+
+    @staticmethod
+    def events(logs: list[MutableMapping[str, Any]], name: str) -> list[MutableMapping[str, Any]]:
+        return [entry for entry in logs if entry["event"] == name]
+
+    async def run(
+        self, reply: str, gate: AcceptanceGate | None = None
+    ) -> list[MutableMapping[str, Any]]:
+        repo = InMemoryRepository()
+        graph = SampleGraphs.three_node()
+        await repo.save_graph(graph)
+        engine = TestEvolutionEngineRun.engine(RefinerScriptLLM(reply), repo, gate=gate)
+        with capture_logs() as logs:
+            await engine.run(graph)
+        return logs
+
+    async def test_accepted_round_events(self) -> None:
+        logs = await self.run(EditPayloads.verify_step())
+        names = [entry["event"] for entry in logs]
+        for name in (
+            "evolution_started",
+            "evolution_round_started",
+            "rollout_batch_completed",
+            "refiner_edits_proposed",
+            "graph_edits_applied",
+            "evolution_round_accepted",
+            "evolution_finished",
+            "evolved_graph_saved",
+        ):
+            assert name in names
+        (accepted,) = self.events(logs, "evolution_round_accepted")
+        assert accepted["graph_id"] == "test"
+        assert accepted["round_index"] == 1
+        assert accepted["current_score"] == 0.0
+        assert accepted["candidate_score"] == 0.0
+        assert accepted["edit_kinds"] == ["add_node", "add_edge"]
+
+    async def test_structural_rejection_event_carries_diagnostics(self) -> None:
+        logs = await self.run(EditPayloads.duplicate_node())
+        (rejected,) = self.events(logs, "evolution_round_rejected")
+        assert rejected["outcome"] == "rejected_structural"
+        assert rejected["candidate_score"] is None
+        assert rejected["diagnostics"] == ["edit_failed: node 'search' already exists"]
+        assert self.events(logs, "graph_edit_failed")[0]["kind"] == "add_node"
+
+    async def test_score_rejection_event(self) -> None:
+        logs = await self.run(EditPayloads.verify_detour(), gate=RejectAllGate())
+        (rejected,) = self.events(logs, "evolution_round_rejected")
+        assert rejected["outcome"] == "rejected_score"
+        assert rejected["candidate_score"] == 0.0
+        assert self.events(logs, "rejection_recorded")[0]["edit_count"] == 3
+
+    def test_cycle_repair_event(self) -> None:
+        attribute = Attribute(condition="c", guidance="g", pitfalls="p")
+        edit = EditAddEdge(
+            edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
+        )
+        with capture_logs() as logs:
+            StructuralCheck().prepare(SampleGraphs.three_node(), [edit])
+        (repaired,) = self.events(logs, "graph_cycle_repaired")
+        assert repaired["removed"] == ["answer->start (leads_to)"]
+
+    def test_gate_decision_events(self) -> None:
+        batch = TestMeanScoreGate.batch(True)
+        with capture_logs() as logs:
+            MeanScoreGate().accepts(candidate=batch, incumbent=batch)
+            PairedBootstrapGate(resamples=10).accepts(candidate=batch, incumbent=batch)
+            PairedBootstrapGate().accepts(
+                candidate=RolloutBatch(results=()), incumbent=RolloutBatch(results=())
+            )
+        assert self.events(logs, "mean_score_gate_decided")[0]["accepted"] is True
+        paired = self.events(logs, "paired_bootstrap_gate_decided")
+        assert [entry["task_count"] for entry in paired] == [1, 0]
+
+    def test_rejection_memory_events(self) -> None:
+        memory = RejectionMemory(max_size=1)
+        edits = (EditAddNode(node=Node(id="a")),)
+        with capture_logs() as logs:
+            memory.add(Rejection(edits=()))
+            memory.add(Rejection(edits=edits, val_score=0.1))
+            memory.add(Rejection(edits=edits, val_score=0.2))
+        names = [entry["event"] for entry in logs]
+        assert names == [
+            "rejection_skipped_empty",
+            "rejection_recorded",
+            "rejection_evicted",
+            "rejection_recorded",
+        ]

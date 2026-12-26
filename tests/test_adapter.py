@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from structlog.testing import capture_logs
 
 from methodos.adapter import (
     AgentState,
@@ -130,6 +131,16 @@ class TestGuidanceCache:
         cache.clear()
         assert len(cache) == 0
         assert cache.get(self.key("o")) is None
+
+    def test_logs_hits_and_misses(self) -> None:
+        cache = GuidanceCache()
+        with capture_logs() as logs:
+            cache.get(self.key("o"))
+            cache.put(self.key("o"), "v")
+            cache.get(self.key("o"))
+        assert [entry["event"] for entry in logs] == ["guidance_cache_miss", "guidance_cache_hit"]
+        assert logs[1]["graph_id"] == "g"
+        assert logs[1]["hits"] == 1
 
     def test_rejects_non_positive_max_size(self) -> None:
         with pytest.raises(ValueError, match="max_size must be positive"):

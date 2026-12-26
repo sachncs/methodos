@@ -64,6 +64,7 @@ class StructuralCheck:
             return PreparedCandidate(graph=None, diagnostics=(f"edit_failed: {exc}",))
         if not self.allow_cycles:
             candidate = GraphAnalyzer(candidate).repair_cycles().graph
+        logger.debug("candidate_prepared", graph_id=graph.id, edit_count=len(edits))
         issues = GraphAnalyzer(candidate).validate(allow_cycles=self.allow_cycles)
         if issues:
             logger.info(
@@ -109,7 +110,14 @@ class MeanScoreGate:
         Returns:
             `True` when the candidate's mean is at least the incumbent's.
         """
-        return candidate.mean_score >= incumbent.mean_score
+        accepted = candidate.mean_score >= incumbent.mean_score
+        logger.debug(
+            "mean_score_gate_decided",
+            candidate_score=candidate.mean_score,
+            incumbent_score=incumbent.mean_score,
+            accepted=accepted,
+        )
+        return accepted
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -202,11 +210,13 @@ class PairedBootstrapGate:
         """
         differences = self.differences(candidate=candidate, incumbent=incumbent)
         if not differences:
+            logger.debug("paired_bootstrap_gate_decided", accepted=False, task_count=0)
             return False
         bound = self.lower_bound(differences)
         accepted = bound > self.min_improvement
         logger.debug(
             "paired_bootstrap_gate_decided",
+            task_count=len(differences),
             lower_bound=bound,
             min_improvement=self.min_improvement,
             accepted=accepted,

@@ -259,7 +259,7 @@ class GraphAnalyzer:
                 )
             )
         if issues:
-            logger.debug(
+            logger.info(
                 "graph_validation_failed",
                 graph_id=self.graph.id,
                 codes=sorted({issue.code for issue in issues}),

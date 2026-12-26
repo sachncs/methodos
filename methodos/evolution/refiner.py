@@ -209,7 +209,14 @@ Return ONLY the JSON array. No prose, no markdown fences.
             temperature=0.0,
         )
         edits = self.parser.parse(raw)
-        logger.info("refiner_edits_proposed", graph_id=graph.id, edit_count=len(edits))
+        logger.info(
+            "refiner_edits_proposed",
+            graph_id=graph.id,
+            trace_count=len(traces),
+            rejection_count=len(rejected),
+            edit_count=len(edits),
+            kinds=[edit.kind for edit in edits],
+        )
         return edits
 
 

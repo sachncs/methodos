@@ -213,7 +213,14 @@ class RolloutRunner:
         Returns:
             One result per task.
         """
-        return RolloutBatch(results=tuple([await self.run(graph, task) for task in tasks]))
+        batch = RolloutBatch(results=tuple([await self.run(graph, task) for task in tasks]))
+        logger.info(
+            "rollout_batch_completed",
+            graph_id=graph.id,
+            task_count=len(batch.results),
+            mean_score=batch.mean_score,
+        )
+        return batch
 
 
 __all__ = [

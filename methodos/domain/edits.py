@@ -261,11 +261,23 @@ class GraphEditor:
             ValueError: If any edit does not fit the graph it is applied to.
         """
         result = graph.model_copy(deep=True)
-        for edit in GraphEditor.ordered(edits):
-            result = edit.apply(result)
+        ordered = GraphEditor.ordered(edits)
+        for edit in ordered:
+            try:
+                result = edit.apply(result)
+            except ValueError as exc:
+                logger.info("graph_edit_failed", graph_id=graph.id, kind=edit.kind, reason=str(exc))
+                raise
             logger.debug("graph_edit_applied", graph_id=graph.id, kind=edit.kind)
         if edits:
-            logger.info("graph_edits_applied", graph_id=graph.id, edit_count=len(edits))
+            logger.info(
+                "graph_edits_applied",
+                graph_id=graph.id,
+                edit_count=len(edits),
+                kinds=[edit.kind for edit in ordered],
+                node_count=len(result.nodes),
+                edge_count=len(result.edges),
+            )
         return result
 
 

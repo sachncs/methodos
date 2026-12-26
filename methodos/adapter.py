@@ -118,9 +118,18 @@ class GuidanceCache:
         """
         if key not in self.store:
             self.misses += 1
+            logger.debug(
+                "guidance_cache_miss",
+                graph_id=key.graph_id,
+                last_action=key.last_action,
+                misses=self.misses,
+            )
             return None
         self.store.move_to_end(key)
         self.hits += 1
+        logger.debug(
+            "guidance_cache_hit", graph_id=key.graph_id, last_action=key.last_action, hits=self.hits
+        )
         return self.store[key]
 
     def put(self, key: GuidanceKey, value: str) -> None:
