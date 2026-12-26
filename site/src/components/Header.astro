@@ -1,5 +1,6 @@
 ---
 import BrandMark from "./BrandMark.astro";
+import Search from "./Search.astro";
 import { REPO, url } from "../lib/site";
 
 const path = Astro.url.pathname;
@@ -26,6 +27,7 @@ const nav = [
     </nav>
 
     <div class="tools">
+      <Search />
       <slot name="tools" />
       <a class="icon-link github" href={REPO} aria-label="methodos on GitHub">
         <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" focusable="false">
