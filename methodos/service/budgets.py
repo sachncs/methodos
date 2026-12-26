@@ -2,7 +2,8 @@
 
 `ScopedBudgetFactory.scoped_budget(settings, repo)` returns a
 `ScopedTokenBudget` whose per-scope budgets live in the same database as
-the graph repository, so every worker shares one quota.
+the graph repository, so every worker shares one quota. Postgres scopes
+share one connection pool, which the factory owns and closes once.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from methodos.llm import (
 )
 from methodos.service.settings import TokenBudgetSettings
 from methodos.storage import PostgresRepository, Repository, SQLiteRepository
+from methodos.storage.backends import PostgresPool
 
 __all__ = [
     "PostgresScopedBudgetFactory",
@@ -64,6 +66,9 @@ class ScopedBudgetFactory:
         """
         raise NotImplementedError
 
+    async def close(self) -> None:
+        """Release nothing; subclasses close resources their budgets share."""
+
     @classmethod
     def scoped_budget(
         cls, settings: TokenBudgetSettings, repo: Repository
@@ -96,7 +101,7 @@ class ScopedBudgetFactory:
             )
         elif isinstance(repo, PostgresRepository):
             factory = PostgresScopedBudgetFactory(
-                dsn=repo.dsn,
+                pool=PostgresTokenBudget.shared_pool(dsn=repo.dsn),
                 max_total_tokens=total,
                 max_input_tokens=maximum_input,
                 pricing=pricing,
@@ -148,14 +153,17 @@ class SqliteScopedBudgetFactory(ScopedBudgetFactory):
 class PostgresScopedBudgetFactory(ScopedBudgetFactory):
     """Builds per-scope budgets in the repository's Postgres database.
 
+    Every scope borrows the one pool the factory owns, so connections do not
+    grow with the number of scopes.
+
     Attributes:
-        dsn: Postgres connection string.
+        pool: Pool from `PostgresTokenBudget.shared_pool` shared by every scope.
     """
 
-    dsn: str
+    pool: PostgresPool
 
     def __call__(self, scope: str) -> TokenBudget:
-        """Build the Postgres budget of `scope`.
+        """Build the Postgres budget of `scope` on the shared pool.
 
         Args:
             scope: Budget scope.
@@ -164,9 +172,13 @@ class PostgresScopedBudgetFactory(ScopedBudgetFactory):
             The budget.
         """
         return PostgresTokenBudget(
-            dsn=self.dsn,
+            pool=self.pool,
             key=self.key(scope),
             max_total_tokens=self.max_total_tokens,
             max_input_tokens=self.max_input_tokens,
             pricing=self.pricing,
         )
+
+    async def close(self) -> None:
+        """Close the shared pool once every scoped budget is done with it."""
+        await self.pool.close()

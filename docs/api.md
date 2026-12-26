@@ -332,10 +332,11 @@ Token budgets that cap LLM spend per tenant, graph or deployment.
 
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
+| `BudgetFactory` | protocol | `close()` | Builds the budget of one scope and owns resources those budgets share. |
 | `InMemoryTokenBudget` | class | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Shared, in-process token budget that can be injected per tenant. |
-| `PostgresTokenBudget` | class | `(*, dsn: str, key: str, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, min_size: int = 1, max_size: int = 10)` | Postgres-backed token budget for horizontally scaled workers. |
+| `PostgresTokenBudget` | class | `(*, key: str, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, dsn: str \| None = None, pool: PostgresPool \| None = None, min_size: int = 1, max_size: int = 10)` | Postgres-backed token budget for horizontally scaled workers. |
 | `SQLiteTokenBudget` | class | `(*, database_path: Path, key: str, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | SQLite-backed cumulative token budget shared across local workers. |
-| `ScopedTokenBudget` | class | `(budget_factory: Callable[[str], TokenBudget])` | Route token reservations to one budget per validated scope. |
+| `ScopedTokenBudget` | class | `(budget_factory: BudgetFactory)` | Route token reservations to one budget per validated scope. |
 | `TokenBudget` | protocol | `reserve_async(), budget_for(), close()` | Contract every token budget satisfies. |
 | `TokenLimits` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Per-request and cumulative limits shared by every budget store. |
 | `TokenPricing` | dataclass | `(*, max_total_cost_usd: float, input_cost_per_1k_usd: float, output_cost_per_1k_usd: float)` | Provider pricing and a cumulative estimated-cost ceiling in USD. |
@@ -436,7 +437,7 @@ Durable per-scope token budgets for the default service LLM client.
 
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
-| `PostgresScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, dsn: str)` | Builds per-scope budgets in the repository's Postgres database. |
+| `PostgresScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, pool: PostgresPool)` | Builds per-scope budgets in the repository's Postgres database. |
 | `ScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Builds the durable budget of one scope. |
 | `SqliteScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, database_path: Path)` | Builds per-scope budgets in the repository's SQLite database. |
 

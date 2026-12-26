@@ -952,6 +952,26 @@ class TestPostgresTokenBudget:
         finally:
             await budget.close()
 
+    async def test_borrowed_pool_is_shared_and_left_open_for_its_owner(self, key: str) -> None:
+        pool = PostgresTokenBudget.shared_pool(dsn=POSTGRES_DSN)
+        first = PostgresTokenBudget(pool=pool, key=key, max_total_tokens=20, max_input_tokens=10)
+        second = PostgresTokenBudget(
+            pool=pool, key=f"{key}-other", max_total_tokens=20, max_input_tokens=10
+        )
+        try:
+            await first.reserve_async(system="", user="", output_tokens=8)
+            opened = pool.pool
+            await second.reserve_async(system="", user="", output_tokens=8)
+            assert opened is not None
+            assert pool.pool is opened, "both budgets use one asyncpg pool"
+            await first.close()
+            assert pool.pool is opened, "a borrower does not close the shared pool"
+            await second.reserve_async(system="", user="", output_tokens=8)
+            assert second.consumed_tokens == 20
+        finally:
+            await pool.close()
+        assert pool.pool is None
+
     async def test_failed_table_setup_closes_pool_so_next_call_retries(
         self, key: str, admin: PostgresAdmin
     ) -> None:

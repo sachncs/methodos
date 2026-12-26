@@ -169,6 +169,7 @@ class TestPublicApi:
         "AcceptanceGate",
         "ActionExecutor",
         "BackupStore",
+        "BudgetFactory",
         "CircuitBreaker",
         "EvolutionJobExecutor",
         "EvolutionRunner",
@@ -222,4 +223,4 @@ class TestPublicApi:
             and is_protocol(member)
         }
         assert sorted(protocols) == self.PROTOCOLS
-        assert len(protocols) == 16
+        assert len(protocols) == 17

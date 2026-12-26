@@ -221,6 +221,9 @@ class InMemoryBudgetFactory:
         self.created[scope] = InMemoryTokenBudget(max_total_tokens=10, max_input_tokens=10)
         return self.created[scope]
 
+    async def close(self) -> None:
+        self.created.clear()
+
 
 class SQLiteBudgetFactory:
     """Scoped-budget factory building SQLite budgets keyed by scope."""
@@ -236,16 +239,23 @@ class SQLiteBudgetFactory:
             max_input_tokens=10,
         )
 
+    async def close(self) -> None:
+        pass
+
 
 class SharedBudgetFactory:
     """Scoped-budget factory returning one pre-built budget."""
 
     def __init__(self, budget: TokenBudget) -> None:
         self.budget = budget
+        self.closed = False
 
     def __call__(self, scope: str) -> TokenBudget:
         del scope
         return self.budget
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 class TestCompletionUsage:
@@ -460,13 +470,15 @@ class TestScopedTokenBudget:
 
     async def test_scoped_budget_and_llm_client_close_owned_resources(self) -> None:
         owned = ClosableBudget()
-        scoped = ScopedTokenBudget(SharedBudgetFactory(owned))
+        factory = SharedBudgetFactory(owned)
+        scoped = ScopedTokenBudget(factory)
         await scoped.budget_for("tenant:graph").reserve_async(system="s", user="u", output_tokens=1)
         breaker = RecordingBreaker()
         client = LiteLLMClient(model="test-model", budget=scoped, circuit_breaker=breaker)
         await client.close()
         assert owned.closed
         assert breaker.closed
+        assert factory.closed, "the factory's shared resources are released once"
         assert not scoped.budgets
 
     async def test_breakers_without_resources_close_cleanly(self, tmp_path: Path) -> None:

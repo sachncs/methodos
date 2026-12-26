@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 import structlog
 
@@ -20,6 +19,7 @@ from methodos.llm.errors import BudgetExceededError
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
 __all__ = [
+    "BudgetFactory",
     "InMemoryTokenBudget",
     "PostgresTokenBudget",
     "SQLiteTokenBudget",
@@ -64,6 +64,25 @@ class TokenBudget(Protocol):
 
     async def close(self) -> None:
         """Release any resources the budget owns."""
+        ...
+
+
+class BudgetFactory(Protocol):
+    """Builds the budget of one scope and owns resources those budgets share."""
+
+    def __call__(self, scope: str) -> TokenBudget:
+        """Build the budget of `scope`.
+
+        Args:
+            scope: A non-empty request scope.
+
+        Returns:
+            The budget dedicated to `scope`.
+        """
+        ...
+
+    async def close(self) -> None:
+        """Release resources shared by the budgets this factory built."""
         ...
 
 
@@ -435,33 +454,50 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
 
 
 class PostgresTokenBudget:
-    """Postgres-backed token budget for horizontally scaled workers."""
+    """Postgres-backed token budget for horizontally scaled workers.
+
+    A budget either owns a pool it opens from `dsn`, or borrows a `pool`
+    built by :meth:`shared_pool` that many budgets use at once. Only an owned
+    pool is closed by :meth:`close`.
+    """
+
+    SCHEMA: ClassVar[tuple[str, ...]] = (
+        "CREATE TABLE IF NOT EXISTS methodos_token_budgets ("
+        "key TEXT PRIMARY KEY, consumed_tokens BIGINT NOT NULL, "
+        "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0)",
+        "ALTER TABLE methodos_token_budgets ADD COLUMN IF NOT EXISTS "
+        "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
+    )
 
     def __init__(
         self,
         *,
-        dsn: str,
         key: str,
         max_total_tokens: int,
         max_input_tokens: int,
         pricing: TokenPricing | None = None,
+        dsn: str | None = None,
+        pool: PostgresPool | None = None,
         min_size: int = 1,
         max_size: int = 10,
     ) -> None:
         """Configure a lazy pooled budget store.
 
         Args:
-            dsn: Postgres connection string.
             key: Budget identity, shared by every worker using it.
             max_total_tokens: Cumulative token ceiling.
             max_input_tokens: Per-request input-token ceiling.
             pricing: Optional pricing with a cumulative cost ceiling.
-            min_size: Minimum pool size.
-            max_size: Maximum pool size.
+            dsn: Postgres connection string of a pool this budget owns.
+            pool: A pool from :meth:`shared_pool` to borrow instead; the
+                caller closes it.
+            min_size: Minimum size of an owned pool.
+            max_size: Maximum size of an owned pool.
 
         Raises:
-            ValueError: If `key` is empty, a limit is not positive or the
-                pool settings are invalid.
+            ValueError: If `key` is empty, a limit is not positive, not
+                exactly one of `dsn` and `pool` is given or the pool settings
+                are invalid.
         """
         if not key:
             raise ValueError("key must not be empty")
@@ -470,25 +506,37 @@ class PostgresTokenBudget:
             max_input_tokens=max_input_tokens,
             pricing=pricing,
         )
-        self.postgres = PostgresPool(
-            dsn=dsn,
-            min_size=min_size,
-            max_size=max_size,
-            statements=(
-                "CREATE TABLE IF NOT EXISTS methodos_token_budgets ("
-                "key TEXT PRIMARY KEY, consumed_tokens BIGINT NOT NULL, "
-                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0)",
-                "ALTER TABLE methodos_token_budgets ADD COLUMN IF NOT EXISTS "
-                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
-            ),
-        )
+        self.owns_pool = pool is None
+        if dsn is not None and pool is None:
+            pool = self.shared_pool(dsn=dsn, min_size=min_size, max_size=max_size)
+        elif dsn is not None or pool is None:
+            raise ValueError("pass exactly one of dsn or pool")
+        self.postgres = pool
         self.key = key
         self.consumed_tokens = 0
         self.consumed_cost_usd = 0.0
 
+    @classmethod
+    def shared_pool(cls, *, dsn: str, min_size: int = 1, max_size: int = 10) -> PostgresPool:
+        """Build a lazy pool that creates the budget table and serves many budgets.
+
+        Args:
+            dsn: Postgres connection string.
+            min_size: Minimum pool size.
+            max_size: Maximum pool size.
+
+        Returns:
+            The unopened pool; its owner closes it.
+
+        Raises:
+            ValueError: If the DSN is blank or the pool sizes are invalid.
+        """
+        return PostgresPool(dsn=dsn, min_size=min_size, max_size=max_size, statements=cls.SCHEMA)
+
     async def close(self) -> None:
-        """Close the optional connection pool."""
-        await self.postgres.close()
+        """Close the connection pool when this budget owns it."""
+        if self.owns_pool:
+            await self.postgres.close()
 
     def budget_for(self, scope: str | None) -> TokenBudget:
         """Return this budget; an unscoped budget covers every scope.
@@ -576,11 +624,12 @@ class ScopedTokenBudget:
     cannot accidentally fall back to a tenant-wide bucket.
     """
 
-    def __init__(self, budget_factory: Callable[[str], TokenBudget]) -> None:
+    def __init__(self, budget_factory: BudgetFactory) -> None:
         """Initialize a lazy scoped budget factory.
 
         Args:
-            budget_factory: Callable that builds the budget for one scope.
+            budget_factory: Builds the budget for one scope and owns any
+                resources the scoped budgets share.
         """
         self.budget_factory = budget_factory
         self.budgets: dict[str, TokenBudget] = {}
@@ -623,8 +672,9 @@ class ScopedTokenBudget:
         )
 
     async def close(self) -> None:
-        """Close every scoped budget and forget them."""
+        """Close every scoped budget, forget them, then close the factory."""
         for budget in self.budgets.values():
             await budget.close()
         logger.info("scoped_token_budgets_closed", scope_count=len(self.budgets))
         self.budgets.clear()
+        await self.budget_factory.close()
