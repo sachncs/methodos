@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from typing import Protocol, runtime_checkable
+
+import structlog
 
 from methodos.jobs.models import EvolutionJob, EvolutionWorkerHealth, JobLeaseLostError
 from methodos.jobs.store import EvolutionJobLeaseStore, EvolutionJobStore
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 @runtime_checkable
@@ -151,6 +152,7 @@ class EvolutionJobWorker:
             )
             if renewal_task in done:
                 renewal_task.result()
+                logger.warning("evolution_job_lease_renewal_stopped", job_id=job.job_id)
                 raise JobLeaseLostError(f"lease lost for evolution job {job.job_id!r}")
             await execution_task
         finally:
@@ -189,8 +191,14 @@ class EvolutionJobWorker:
             await self.record_cancellation(job)
             raise
         except JobLeaseLostError:
+            logger.warning("evolution_job_abandoned_after_lease_loss", job_id=job.job_id)
             raise
         except Exception:
+            logger.exception(
+                "evolution_job_execution_failed",
+                job_id=job.job_id,
+                attempt_count=job.attempt_count,
+            )
             await self.record_failure(job)
             return True
         await self.store.update(
@@ -199,6 +207,7 @@ class EvolutionJobWorker:
             detail="evolution completed",
             lease_token=job.lease_token,
         )
+        logger.info("evolution_job_succeeded", job_id=job.job_id, graph_id=job.graph_id)
         return True
 
     async def record_cancellation(self, job: EvolutionJob) -> None:
@@ -215,7 +224,9 @@ class EvolutionJobWorker:
                 lease_token=job.lease_token,
             )
         except Exception:
-            logger.exception("could not persist cancellation for evolution job %s", job.job_id)
+            logger.exception("evolution_job_cancellation_not_persisted", job_id=job.job_id)
+        else:
+            logger.info("evolution_job_cancelled", job_id=job.job_id)
 
     async def record_failure(self, job: EvolutionJob) -> None:
         """Requeue a failed job, or mark it failed once attempts are exhausted.
@@ -230,12 +241,22 @@ class EvolutionJobWorker:
                 detail="evolution retry scheduled",
                 lease_token=job.lease_token,
             )
+            logger.info(
+                "evolution_job_retry_scheduled",
+                job_id=job.job_id,
+                attempt_count=job.attempt_count,
+            )
         else:
             await self.store.update(
                 job.job_id,
                 status="failed",
                 detail="evolution execution failed",
                 lease_token=job.lease_token,
+            )
+            logger.error(
+                "evolution_job_failed",
+                job_id=job.job_id,
+                attempt_count=job.attempt_count,
             )
 
     async def run_forever(
@@ -256,6 +277,7 @@ class EvolutionJobWorker:
         if poll_interval <= 0:
             raise ValueError("poll_interval must be positive")
         self.running = True
+        logger.info("evolution_worker_started", poll_interval=poll_interval)
         try:
             while not stop_event.is_set():
                 self.last_heartbeat = time.time()
@@ -268,7 +290,11 @@ class EvolutionJobWorker:
                 except Exception as exc:
                     self.consecutive_errors += 1
                     self.last_error = type(exc).__name__
-                    logger.exception("evolution worker loop failed")
+                    logger.exception(
+                        "evolution_worker_loop_failed",
+                        consecutive_errors=self.consecutive_errors,
+                        error=self.last_error,
+                    )
                     processed = False
                 if not processed:
                     try:
@@ -277,3 +303,4 @@ class EvolutionJobWorker:
                         continue
         finally:
             self.running = False
+            logger.info("evolution_worker_stopped")

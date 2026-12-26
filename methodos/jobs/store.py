@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+import structlog
+
 from methodos.jobs.models import (
     JOB_STATUSES,
     EvolutionJob,
@@ -27,6 +29,8 @@ from methodos.jobs.models import (
     JobQuotaExceededError,
 )
 from methodos.storage.backends import PostgresPool, SqliteDatabase
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -281,10 +285,20 @@ class SQLiteEvolutionJobStore:
                     ).fetchone()
                     if row is not None:
                         if row["request_fingerprint"] != fingerprint:
+                            logger.warning(
+                                "evolution_job_idempotency_conflict",
+                                job_id=row["job_id"],
+                                tenant_id=request.tenant_id,
+                            )
                             raise JobIdempotencyConflictError(
                                 "idempotency key was used for a different request"
                             )
                         connection.commit()
+                        logger.info(
+                            "evolution_job_deduplicated",
+                            job_id=row["job_id"],
+                            tenant_id=request.tenant_id,
+                        )
                         return self.record(row)
                 if request.max_active_jobs is not None:
                     active = connection.execute(
@@ -293,6 +307,11 @@ class SQLiteEvolutionJobStore:
                         (request.tenant_id,),
                     ).fetchone()
                     if active is None or int(active[0]) >= request.max_active_jobs:
+                        logger.warning(
+                            "evolution_job_quota_exceeded",
+                            scope="tenant",
+                            tenant_id=request.tenant_id,
+                        )
                         raise JobQuotaExceededError("active evolution-job quota exceeded")
                 if request.max_active_jobs_per_graph is not None:
                     active = connection.execute(
@@ -302,6 +321,12 @@ class SQLiteEvolutionJobStore:
                         (request.graph_id, request.tenant_id),
                     ).fetchone()
                     if active is None or int(active[0]) >= request.max_active_jobs_per_graph:
+                        logger.warning(
+                            "evolution_job_quota_exceeded",
+                            scope="graph",
+                            graph_id=request.graph_id,
+                            tenant_id=request.tenant_id,
+                        )
                         raise JobQuotaExceededError("active evolution-job quota for graph exceeded")
                 job_id = str(uuid.uuid4())
                 connection.execute(
@@ -326,6 +351,12 @@ class SQLiteEvolutionJobStore:
                 ).fetchone()
                 connection.commit()
                 assert row is not None
+                logger.info(
+                    "evolution_job_created",
+                    job_id=job_id,
+                    graph_id=request.graph_id,
+                    tenant_id=request.tenant_id,
+                )
                 return self.record(row)
             except Exception:  # pragma: no cover - defensive transaction rollback
                 connection.rollback()
@@ -411,7 +442,9 @@ class SQLiteEvolutionJobStore:
         """
         if status not in JOB_STATUSES:
             raise ValueError(f"unsupported evolution job status: {status}")
-        return await asyncio.to_thread(self.update_sync, job_id, status, detail, lease_token)
+        job = await asyncio.to_thread(self.update_sync, job_id, status, detail, lease_token)
+        logger.info("evolution_job_status_updated", job_id=job_id, status=status)
+        return job
 
     def update_sync(
         self, job_id: str, status: str, detail: str | None, lease_token: str | None
@@ -450,6 +483,7 @@ class SQLiteEvolutionJobStore:
                     )
                 if cursor.rowcount != 1:
                     if lease_token is not None:
+                        logger.warning("evolution_job_lease_lost", job_id=job_id)
                         raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
                     raise JobNotFoundError(f"evolution job {job_id!r} not found")
                 row = connection.execute(
@@ -481,7 +515,9 @@ class SQLiteEvolutionJobStore:
         """
         if not lease_token or lease_seconds <= 0:
             raise ValueError("lease_token must be non-empty and lease_seconds must be positive")
-        return await asyncio.to_thread(self.renew_lease_sync, job_id, lease_token, lease_seconds)
+        job = await asyncio.to_thread(self.renew_lease_sync, job_id, lease_token, lease_seconds)
+        logger.debug("evolution_job_lease_renewed", job_id=job_id)
+        return job
 
     def renew_lease_sync(self, job_id: str, lease_token: str, lease_seconds: float) -> EvolutionJob:
         """Extend a live owned lease.
@@ -506,6 +542,7 @@ class SQLiteEvolutionJobStore:
                 (now, now + lease_seconds, job_id, lease_token, now),
             )
             if cursor.rowcount != 1:
+                logger.warning("evolution_job_lease_lost", job_id=job_id)
                 raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
             row = connection.execute(
                 "SELECT * FROM evolution_jobs WHERE job_id = ?", (job_id,)
@@ -560,6 +597,11 @@ class SQLiteEvolutionJobStore:
                 ).fetchone()
                 connection.commit()
                 assert claimed is not None
+                logger.info(
+                    "evolution_job_claimed",
+                    job_id=claimed["job_id"],
+                    attempt_count=claimed["attempt_count"],
+                )
                 return self.record(claimed)
             except Exception:
                 connection.rollback()
@@ -600,6 +642,8 @@ class SQLiteEvolutionJobStore:
                 "AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
                 (max_attempts, max_attempts, time.time(), time.time()),
             )
+            if cursor.rowcount:
+                logger.warning("evolution_job_leases_recovered", count=cursor.rowcount)
             return cursor.rowcount
 
 
@@ -723,9 +767,17 @@ class PostgresEvolutionJobStore:
                 )
                 if row is not None:
                     if row["request_fingerprint"] != fingerprint:
+                        logger.warning(
+                            "evolution_job_idempotency_conflict",
+                            job_id=row["job_id"],
+                            tenant_id=tenant_id,
+                        )
                         raise JobIdempotencyConflictError(
                             "idempotency key was used for a different request"
                         )
+                    logger.info(
+                        "evolution_job_deduplicated", job_id=row["job_id"], tenant_id=tenant_id
+                    )
                     return self.record(row)
             quota_lock_keys: list[str] = []
             if max_active_jobs is not None:
@@ -745,6 +797,9 @@ class PostgresEvolutionJobStore:
                     tenant_id,
                 )
                 if active is None or int(active) >= max_active_jobs:
+                    logger.warning(
+                        "evolution_job_quota_exceeded", scope="tenant", tenant_id=tenant_id
+                    )
                     raise JobQuotaExceededError("active evolution-job quota exceeded")
             if max_active_jobs_per_graph is not None:
                 active = await connection.fetchval(
@@ -755,6 +810,12 @@ class PostgresEvolutionJobStore:
                     tenant_id,
                 )
                 if active is None or int(active) >= max_active_jobs_per_graph:
+                    logger.warning(
+                        "evolution_job_quota_exceeded",
+                        scope="graph",
+                        graph_id=graph_id,
+                        tenant_id=tenant_id,
+                    )
                     raise JobQuotaExceededError("active evolution-job quota for graph exceeded")
             job_id = str(uuid.uuid4())
             row = await connection.fetchrow(
@@ -772,6 +833,9 @@ class PostgresEvolutionJobStore:
                 tenant_id,
             )
             assert row is not None
+            logger.info(
+                "evolution_job_created", job_id=job_id, graph_id=graph_id, tenant_id=tenant_id
+            )
             return self.record(row)
 
     async def get(self, job_id: str) -> EvolutionJob | None:
@@ -843,6 +907,11 @@ class PostgresEvolutionJobStore:
                 row["job_id"],
             )
             assert updated is not None
+            logger.info(
+                "evolution_job_claimed",
+                job_id=updated["job_id"],
+                attempt_count=updated["attempt_count"],
+            )
             return self.record(updated)
 
     async def recover_expired(self, *, max_attempts: int) -> int:
@@ -871,7 +940,10 @@ class PostgresEvolutionJobStore:
                 max_attempts,
                 time.time(),
             )
-        return int(result.split()[-1])
+        recovered = int(result.split()[-1])
+        if recovered:
+            logger.warning("evolution_job_leases_recovered", count=recovered)
+        return recovered
 
     async def update(
         self,
@@ -925,8 +997,10 @@ class PostgresEvolutionJobStore:
                 )
         if row is None:
             if lease_token is not None:
+                logger.warning("evolution_job_lease_lost", job_id=job_id)
                 raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
             raise JobNotFoundError(f"evolution job {job_id!r} not found")
+        logger.info("evolution_job_status_updated", job_id=job_id, status=status)
         return self.record(row)
 
     async def renew_lease(
@@ -961,5 +1035,7 @@ class PostgresEvolutionJobStore:
                 lease_token,
             )
         if row is None:
+            logger.warning("evolution_job_lease_lost", job_id=job_id)
             raise JobLeaseLostError(f"lease lost for evolution job {job_id!r}")
+        logger.debug("evolution_job_lease_renewed", job_id=job_id)
         return self.record(row)
