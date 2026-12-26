@@ -1,4 +1,4 @@
-"""Tests for durable evolution job records."""
+"""Tests for durable evolution job stores, workers and the store-backed runner."""
 
 from __future__ import annotations
 
@@ -16,18 +16,126 @@ from methodos.jobs import (
     JobLeaseLostError,
     JobNotFoundError,
     JobQuotaExceededError,
+    JobRequest,
     SQLiteEvolutionJobStore,
     StoreBackedEvolutionRunner,
 )
 
 
-@pytest.fixture
-def store(tmp_path: Path) -> SQLiteEvolutionJobStore:
-    """Return a fresh SQLite job store."""
-    return SQLiteEvolutionJobStore(tmp_path / "jobs.db")
+class RecordingExecutor:
+    """Executor that records each job id and optionally sets a stop event."""
+
+    def __init__(self, stop_event: asyncio.Event | None = None) -> None:
+        self.executed: list[str] = []
+        self.stop_event = stop_event
+
+    async def execute(self, job: EvolutionJob) -> None:
+        self.executed.append(job.job_id)
+        if self.stop_event is not None:
+            self.stop_event.set()
 
 
-class TestSQLiteEvolutionJobStore:
+class SlowExecutor:
+    """Executor that sleeps for `delay` seconds and checks it holds a lease."""
+
+    def __init__(self, delay: float, *, require_lease: bool = False) -> None:
+        self.delay = delay
+        self.require_lease = require_lease
+
+    async def execute(self, job: EvolutionJob) -> None:
+        if self.require_lease:
+            assert job.lease_token is not None
+        await asyncio.sleep(self.delay)
+
+
+class RaisingExecutor:
+    """Executor that raises `error` for the first `failures` calls."""
+
+    def __init__(self, error: BaseException, *, failures: int = 1_000_000) -> None:
+        self.error = error
+        self.failures = failures
+        self.attempts = 0
+
+    async def execute(self, job: EvolutionJob) -> None:
+        del job
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise self.error
+
+
+class LosingStore(SQLiteEvolutionJobStore):
+    """Store whose lease renewals always report a lost lease."""
+
+    async def renew_lease(
+        self, job_id: str, lease_token: str, *, lease_seconds: float
+    ) -> EvolutionJob:
+        del job_id, lease_token, lease_seconds
+        raise JobLeaseLostError("simulated lease loss")
+
+
+class UnavailableCancellationStore(SQLiteEvolutionJobStore):
+    """Store that fails to persist the `cancelled` status."""
+
+    async def update(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        detail: str | None = None,
+        lease_token: str | None = None,
+    ) -> EvolutionJob:
+        if status == "cancelled":
+            raise OSError("simulated status-store outage")
+        return await super().update(job_id, status=status, detail=detail, lease_token=lease_token)
+
+
+class FlakyClaimStore(SQLiteEvolutionJobStore):
+    """Store whose first `claim_next` call fails with a storage outage."""
+
+    def __init__(self, database_path: Path) -> None:
+        super().__init__(database_path)
+        self.claim_calls = 0
+
+    async def claim_next(self, *, lease_seconds: float = 300.0) -> EvolutionJob | None:
+        self.claim_calls += 1
+        if self.claim_calls == 1:
+            raise OSError("temporary database outage")
+        return await super().claim_next(lease_seconds=lease_seconds)
+
+
+class JobStoreFixtures:
+    """Provides a fresh SQLite job store to inheriting test classes."""
+
+    @pytest.fixture
+    def store(self, tmp_path: Path) -> SQLiteEvolutionJobStore:
+        """Return a fresh SQLite job store."""
+        return SQLiteEvolutionJobStore(tmp_path / "jobs.db")
+
+
+class TestJobRequest:
+    """Validation and fingerprinting of job requests."""
+
+    def test_fingerprint_ignores_key_and_quotas(self) -> None:
+        first = JobRequest(graph_id="graph-1", k_rounds=2, idempotency_key="a")
+        second = JobRequest(graph_id="graph-1", k_rounds=2, idempotency_key="b", max_active_jobs=3)
+        assert first.fingerprint() == second.fingerprint()
+        assert (
+            first.fingerprint()
+            != JobRequest(
+                graph_id="graph-1", k_rounds=2, idempotency_key="a", tenant_id="alpha"
+            ).fingerprint()
+        )
+
+    def test_storage_key_is_tenant_prefixed(self) -> None:
+        assert JobRequest(graph_id="g", k_rounds=1, idempotency_key=None).storage_key() is None
+        assert JobRequest(graph_id="g", k_rounds=1, idempotency_key="k").storage_key() == "k"
+        scoped = JobRequest(graph_id="g", k_rounds=1, idempotency_key="k", tenant_id="t")
+        assert scoped.storage_key() == "t:k"
+
+
+class TestSQLiteEvolutionJobStore(JobStoreFixtures):
+    """Persistence, idempotency, quotas and leases of the SQLite store."""
+
     async def test_create_and_update_survive_new_store_instance(
         self,
         store: SQLiteEvolutionJobStore,
@@ -124,6 +232,14 @@ class TestSQLiteEvolutionJobStore:
             max_active_jobs=2,
             max_active_jobs_per_graph=1,
         )
+        with pytest.raises(JobQuotaExceededError):
+            await store.create_or_get(
+                graph_id="graph-3",
+                k_rounds=1,
+                idempotency_key=None,
+                tenant_id="alpha",
+                max_active_jobs=2,
+            )
         second = await store.create_or_get(
             graph_id="graph-2",
             k_rounds=1,
@@ -164,36 +280,6 @@ class TestSQLiteEvolutionJobStore:
             await store.get("")
         assert await store.get("missing") is None
 
-    async def test_worker_claims_and_completes_a_job(self, store: SQLiteEvolutionJobStore) -> None:
-        job = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
-        executed: list[str] = []
-
-        class Executor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                executed.append(claimed.job_id)
-
-        worker = EvolutionJobWorker(store, Executor())
-        assert await worker.run_once()
-        assert not await worker.run_once()
-        assert executed == [job.job_id]
-        completed = await store.get(job.job_id)
-        assert completed is not None
-        assert completed.status == "succeeded"
-
-    async def test_worker_renews_long_running_lease(self, store: SQLiteEvolutionJobStore) -> None:
-        job = await store.create_or_get(graph_id="graph-lease", k_rounds=2, idempotency_key=None)
-
-        class SlowExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                assert claimed.lease_token is not None
-                await asyncio.sleep(0.8)
-
-        worker = EvolutionJobWorker(store, SlowExecutor(), lease_seconds=0.5)
-        assert await worker.run_once()
-        completed = await store.get(job.job_id)
-        assert completed is not None
-        assert completed.status == "succeeded"
-
     async def test_renew_lease_rejects_stale_owner(self, store: SQLiteEvolutionJobStore) -> None:
         job = await store.create_or_get(graph_id="graph-stale", k_rounds=1, idempotency_key=None)
         claimed = await store.claim_next(lease_seconds=0.05)
@@ -203,6 +289,16 @@ class TestSQLiteEvolutionJobStore:
         await store.recover_expired(max_attempts=3)
         with pytest.raises(JobLeaseLostError):
             await store.renew_lease(job.job_id, claimed.lease_token, lease_seconds=1)
+
+    async def test_renew_lease_extends_owned_lease(self, store: SQLiteEvolutionJobStore) -> None:
+        await store.create_or_get(graph_id="graph-renew", k_rounds=1, idempotency_key=None)
+        claimed = await store.claim_next(lease_seconds=1)
+        assert claimed is not None
+        assert claimed.lease_token is not None
+        assert claimed.lease_expires_at is not None
+        renewed = await store.renew_lease(claimed.job_id, claimed.lease_token, lease_seconds=60)
+        assert renewed.lease_expires_at is not None
+        assert renewed.lease_expires_at > claimed.lease_expires_at
 
     async def test_lease_operations_validate_ownership_inputs(
         self, store: SQLiteEvolutionJobStore
@@ -223,61 +319,6 @@ class TestSQLiteEvolutionJobStore:
                 lease_token=claimed.lease_token,
             )
 
-    async def test_worker_executes_without_a_claimed_lease(
-        self, store: SQLiteEvolutionJobStore
-    ) -> None:
-        job = await store.create_or_get(graph_id="graph-direct", k_rounds=1, idempotency_key=None)
-        executed: list[str] = []
-
-        class Executor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                executed.append(claimed.job_id)
-
-        worker = EvolutionJobWorker(store, Executor())
-        await worker.execute_with_lease(job)
-        assert executed == [job.job_id]
-
-    async def test_worker_refreshes_heartbeat_during_nonleased_execution(
-        self, store: SQLiteEvolutionJobStore
-    ) -> None:
-        job = await store.create_or_get(
-            graph_id="graph-heartbeat", k_rounds=1, idempotency_key=None
-        )
-
-        class SlowExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                await asyncio.sleep(0.05)
-
-        worker = EvolutionJobWorker(store, SlowExecutor())
-        execution = asyncio.create_task(worker.execute_with_lease(job))
-        await asyncio.sleep(0.01)
-        heartbeat = worker.health().last_heartbeat
-        await execution
-        assert heartbeat is not None
-        assert time.time() - heartbeat < 1.0
-
-    async def test_worker_stops_when_lease_is_lost(self, store: SQLiteEvolutionJobStore) -> None:
-        await store.create_or_get(graph_id="graph-lost", k_rounds=1, idempotency_key=None)
-
-        class LosingStore(SQLiteEvolutionJobStore):
-            async def renew_lease(
-                self, job_id: str, lease_token: str, *, lease_seconds: float
-            ) -> EvolutionJob:
-                del job_id, lease_token, lease_seconds
-                raise JobLeaseLostError("simulated lease loss")
-
-        losing_store = LosingStore(store.database_path)
-
-        class SlowExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                await asyncio.sleep(1)
-
-        worker = EvolutionJobWorker(losing_store, SlowExecutor(), lease_seconds=0.03)
-        with pytest.raises(JobLeaseLostError):
-            await worker.run_once()
-
     async def test_concurrent_claimers_never_claim_the_same_job(
         self,
         store: SQLiteEvolutionJobStore,
@@ -291,158 +332,6 @@ class TestSQLiteEvolutionJobStore:
         )
         claimed_ids = {job.job_id for job in claimed if job is not None}
         assert claimed_ids == {job.job_id for job in jobs}
-
-    async def test_worker_records_failure_and_cancellation(
-        self,
-        store: SQLiteEvolutionJobStore,
-    ) -> None:
-        failed = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
-
-        class FailingExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                raise RuntimeError("boom")
-
-        assert await EvolutionJobWorker(store, FailingExecutor(), max_attempts=1).run_once()
-        failed_record = await store.get(failed.job_id)
-        assert failed_record is not None
-        assert failed_record.status == "failed"
-
-        cancelled = await store.create_or_get(graph_id="graph-2", k_rounds=2, idempotency_key=None)
-
-        class CancelledExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                raise asyncio.CancelledError
-
-        with pytest.raises(asyncio.CancelledError):
-            await EvolutionJobWorker(store, CancelledExecutor()).run_once()
-        cancelled_record = await store.get(cancelled.job_id)
-        assert cancelled_record is not None
-        assert cancelled_record.status == "cancelled"
-
-    async def test_worker_preserves_cancellation_when_status_update_fails(
-        self,
-        store: SQLiteEvolutionJobStore,
-    ) -> None:
-        job = await store.create_or_get(
-            graph_id="graph-cancel-outage",
-            k_rounds=1,
-            idempotency_key=None,
-        )
-
-        class UnavailableCancellationStore(SQLiteEvolutionJobStore):
-            async def update(
-                self,
-                job_id: str,
-                *,
-                status: str,
-                detail: str | None = None,
-                lease_token: str | None = None,
-            ) -> EvolutionJob:
-                if status == "cancelled":
-                    raise OSError("simulated status-store outage")
-                return await super().update(
-                    job_id,
-                    status=status,
-                    detail=detail,
-                    lease_token=lease_token,
-                )
-
-        outage_store = UnavailableCancellationStore(store.database_path)
-
-        class CancelledExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                raise asyncio.CancelledError
-
-        with pytest.raises(asyncio.CancelledError):
-            await EvolutionJobWorker(outage_store, CancelledExecutor()).run_once()
-        unresolved = await outage_store.get(job.job_id)
-        assert unresolved is not None
-        assert unresolved.status == "running"
-
-    async def test_worker_retries_before_failing(self, store: SQLiteEvolutionJobStore) -> None:
-        job = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
-        attempts = 0
-
-        class RetryExecutor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                nonlocal attempts
-                assert claimed.job_id == job.job_id
-                attempts += 1
-                if attempts == 1:
-                    raise RuntimeError("transient")
-
-        worker = EvolutionJobWorker(store, RetryExecutor(), max_attempts=2)
-        assert await worker.run_once()
-        queued = await store.get(job.job_id)
-        assert queued is not None
-        assert queued.status == "queued"
-        assert await worker.run_once()
-        completed = await store.get(job.job_id)
-        assert completed is not None
-        assert completed.status == "succeeded"
-
-    async def test_worker_loop_stops_after_signal(self, store: SQLiteEvolutionJobStore) -> None:
-        stop_event = asyncio.Event()
-        await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
-
-        class Executor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                stop_event.set()
-
-        worker = EvolutionJobWorker(store, Executor())
-        await worker.run_forever(stop_event, poll_interval=0.01)
-        health = worker.health()
-        assert not health.running
-        assert health.last_heartbeat is not None
-        with pytest.raises(ValueError):
-            await EvolutionJobWorker(store, Executor()).run_forever(
-                asyncio.Event(), poll_interval=0
-            )
-
-        idle_stop = asyncio.Event()
-
-        async def stop_idle_worker() -> None:
-            await asyncio.sleep(0.01)
-            idle_stop.set()
-
-        stopper = asyncio.create_task(stop_idle_worker())
-        await EvolutionJobWorker(store, Executor()).run_forever(idle_stop, poll_interval=0.001)
-        await stopper
-
-    async def test_worker_survives_one_storage_failure(
-        self,
-        store: SQLiteEvolutionJobStore,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        stop_event = asyncio.Event()
-        await store.create_or_get(graph_id="graph-1", k_rounds=1, idempotency_key=None)
-        original_claim = store.claim_next
-        calls = 0
-
-        async def flaky_claim(*, lease_seconds: float = 300.0) -> EvolutionJob | None:
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise OSError("temporary database outage")
-            return await original_claim(lease_seconds=lease_seconds)
-
-        monkeypatch.setattr(store, "claim_next", flaky_claim)
-
-        class Executor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-                stop_event.set()
-
-        worker = EvolutionJobWorker(store, Executor())
-        await worker.run_forever(stop_event, poll_interval=0.001)
-        health = worker.health()
-        assert calls == 2
-        assert health.consecutive_errors == 0
-        assert health.last_error is None
 
     async def test_expired_lease_is_recovered(self, store: SQLiteEvolutionJobStore) -> None:
         job = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
@@ -479,26 +368,157 @@ class TestSQLiteEvolutionJobStore:
         job = await migrated.create_or_get(graph_id="graph-1", k_rounds=1, idempotency_key=None)
         assert job.attempt_count == 0
 
-    async def test_invalid_worker_configuration_and_lease_inputs(
-        self,
-        store: SQLiteEvolutionJobStore,
-    ) -> None:
-        class Executor:
-            async def execute(self, claimed: EvolutionJob) -> None:
-                del claimed
-
-        with pytest.raises(ValueError):
-            EvolutionJobWorker(store, Executor(), max_attempts=0)
-        with pytest.raises(ValueError):
-            EvolutionJobWorker(store, Executor(), lease_seconds=0)
+    async def test_invalid_lease_inputs(self, store: SQLiteEvolutionJobStore) -> None:
         with pytest.raises(ValueError):
             await store.claim_next(lease_seconds=0)
         with pytest.raises(ValueError):
             await store.recover_expired(max_attempts=0)
+
+
+class TestEvolutionJobWorker(JobStoreFixtures):
+    """Claiming, lease renewal, retries and liveness of the worker."""
+
+    async def test_worker_claims_and_completes_a_job(self, store: SQLiteEvolutionJobStore) -> None:
+        job = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
+        executor = RecordingExecutor()
+        worker = EvolutionJobWorker(store, executor)
+        assert await worker.run_once()
+        assert not await worker.run_once()
+        assert executor.executed == [job.job_id]
+        completed = await store.get(job.job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+
+    async def test_worker_renews_long_running_lease(self, store: SQLiteEvolutionJobStore) -> None:
+        job = await store.create_or_get(graph_id="graph-lease", k_rounds=2, idempotency_key=None)
+        worker = EvolutionJobWorker(store, SlowExecutor(0.8, require_lease=True), lease_seconds=0.5)
+        assert await worker.run_once()
+        completed = await store.get(job.job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+
+    async def test_worker_executes_without_a_claimed_lease(
+        self, store: SQLiteEvolutionJobStore
+    ) -> None:
+        job = await store.create_or_get(graph_id="graph-direct", k_rounds=1, idempotency_key=None)
+        executor = RecordingExecutor()
+        worker = EvolutionJobWorker(store, executor)
+        assert not worker.owns_lease(job)
+        await worker.execute_with_lease(job)
+        assert executor.executed == [job.job_id]
+
+    async def test_worker_refreshes_heartbeat_during_nonleased_execution(
+        self, store: SQLiteEvolutionJobStore
+    ) -> None:
+        job = await store.create_or_get(
+            graph_id="graph-heartbeat", k_rounds=1, idempotency_key=None
+        )
+        worker = EvolutionJobWorker(store, SlowExecutor(0.05))
+        execution = asyncio.create_task(worker.execute_with_lease(job))
+        await asyncio.sleep(0.01)
+        heartbeat = worker.health().last_heartbeat
+        await execution
+        assert heartbeat is not None
+        assert time.time() - heartbeat < 1.0
+
+    async def test_worker_stops_when_lease_is_lost(self, store: SQLiteEvolutionJobStore) -> None:
+        await store.create_or_get(graph_id="graph-lost", k_rounds=1, idempotency_key=None)
+        losing_store = LosingStore(store.database_path)
+        worker = EvolutionJobWorker(losing_store, SlowExecutor(1), lease_seconds=0.03)
+        with pytest.raises(JobLeaseLostError):
+            await worker.run_once()
+
+    async def test_worker_records_failure_and_cancellation(
+        self,
+        store: SQLiteEvolutionJobStore,
+    ) -> None:
+        failed = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
+        failing = RaisingExecutor(RuntimeError("boom"))
+        assert await EvolutionJobWorker(store, failing, max_attempts=1).run_once()
+        failed_record = await store.get(failed.job_id)
+        assert failed_record is not None
+        assert failed_record.status == "failed"
+
+        cancelled = await store.create_or_get(graph_id="graph-2", k_rounds=2, idempotency_key=None)
+        with pytest.raises(asyncio.CancelledError):
+            await EvolutionJobWorker(store, RaisingExecutor(asyncio.CancelledError())).run_once()
+        cancelled_record = await store.get(cancelled.job_id)
+        assert cancelled_record is not None
+        assert cancelled_record.status == "cancelled"
+
+    async def test_worker_preserves_cancellation_when_status_update_fails(
+        self,
+        store: SQLiteEvolutionJobStore,
+    ) -> None:
+        job = await store.create_or_get(
+            graph_id="graph-cancel-outage",
+            k_rounds=1,
+            idempotency_key=None,
+        )
+        outage_store = UnavailableCancellationStore(store.database_path)
+        worker = EvolutionJobWorker(outage_store, RaisingExecutor(asyncio.CancelledError()))
+        with pytest.raises(asyncio.CancelledError):
+            await worker.run_once()
+        unresolved = await outage_store.get(job.job_id)
+        assert unresolved is not None
+        assert unresolved.status == "running"
+
+    async def test_worker_retries_before_failing(self, store: SQLiteEvolutionJobStore) -> None:
+        job = await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
+        executor = RaisingExecutor(RuntimeError("transient"), failures=1)
+        worker = EvolutionJobWorker(store, executor, max_attempts=2)
+        assert await worker.run_once()
+        queued = await store.get(job.job_id)
+        assert queued is not None
+        assert queued.status == "queued"
+        assert await worker.run_once()
+        completed = await store.get(job.job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+        assert executor.attempts == 2
+
+    async def test_worker_loop_stops_after_signal(self, store: SQLiteEvolutionJobStore) -> None:
+        stop_event = asyncio.Event()
+        await store.create_or_get(graph_id="graph-1", k_rounds=2, idempotency_key=None)
+        worker = EvolutionJobWorker(store, RecordingExecutor(stop_event))
+        await worker.run_forever(stop_event, poll_interval=0.01)
+        health = worker.health()
+        assert not health.running
+        assert health.last_heartbeat is not None
         with pytest.raises(ValueError):
-            StoreBackedEvolutionRunner(store, max_active_jobs=0)
+            await EvolutionJobWorker(store, RecordingExecutor()).run_forever(
+                asyncio.Event(), poll_interval=0
+            )
+
+    async def test_idle_worker_loop_stops_after_signal(
+        self, store: SQLiteEvolutionJobStore
+    ) -> None:
+        idle_stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.01, idle_stop.set)
+        worker = EvolutionJobWorker(store, RecordingExecutor())
+        await worker.run_forever(idle_stop, poll_interval=0.001)
+        assert not worker.health().running
+
+    async def test_worker_survives_one_storage_failure(self, tmp_path: Path) -> None:
+        stop_event = asyncio.Event()
+        store = FlakyClaimStore(tmp_path / "jobs.db")
+        await store.create_or_get(graph_id="graph-1", k_rounds=1, idempotency_key=None)
+        worker = EvolutionJobWorker(store, RecordingExecutor(stop_event))
+        await worker.run_forever(stop_event, poll_interval=0.001)
+        health = worker.health()
+        assert store.claim_calls == 2
+        assert health.consecutive_errors == 0
+        assert health.last_error is None
+
+    async def test_invalid_worker_configuration(self, store: SQLiteEvolutionJobStore) -> None:
         with pytest.raises(ValueError):
-            StoreBackedEvolutionRunner(store, max_active_jobs_per_graph=0)
+            EvolutionJobWorker(store, RecordingExecutor(), max_attempts=0)
+        with pytest.raises(ValueError):
+            EvolutionJobWorker(store, RecordingExecutor(), lease_seconds=0)
+
+
+class TestStoreBackedEvolutionRunner(JobStoreFixtures):
+    """REST-facing runner persisting jobs through the store."""
 
     async def test_store_backed_runner_round_trip(self, store: SQLiteEvolutionJobStore) -> None:
         runner = StoreBackedEvolutionRunner(store)
@@ -514,3 +534,38 @@ class TestSQLiteEvolutionJobStore:
         assert status is not None
         assert status.status == "queued"
         assert await runner.status("missing") is None
+
+    async def test_tenant_status_is_hidden_from_other_tenants(
+        self, store: SQLiteEvolutionJobStore
+    ) -> None:
+        runner = StoreBackedEvolutionRunner(store)
+        job_id = await runner.start_idempotent_for_tenant(
+            tenant_id="alpha",
+            graph_id="graph-1",
+            k_rounds=1,
+            request_id="request-1",
+            idempotency_key="retry-1",
+        )
+        repeated = await runner.start_idempotent_for_tenant(
+            tenant_id="alpha",
+            graph_id="graph-1",
+            k_rounds=1,
+            request_id="request-2",
+            idempotency_key="retry-1",
+        )
+        other = await runner.start_for_tenant(
+            tenant_id="beta", graph_id="graph-1", k_rounds=1, request_id="request-3"
+        )
+        assert repeated == job_id
+        owned = await runner.status_for_tenant(tenant_id="alpha", job_id=job_id)
+        assert owned is not None
+        assert owned.job_id == job_id
+        assert await runner.status_for_tenant(tenant_id="beta", job_id=job_id) is None
+        assert await runner.status_for_tenant(tenant_id="beta", job_id=other) is not None
+        assert await runner.status_for_tenant(tenant_id="beta", job_id="missing") is None
+
+    async def test_invalid_runner_quotas(self, store: SQLiteEvolutionJobStore) -> None:
+        with pytest.raises(ValueError):
+            StoreBackedEvolutionRunner(store, max_active_jobs=0)
+        with pytest.raises(ValueError):
+            StoreBackedEvolutionRunner(store, max_active_jobs_per_graph=0)
