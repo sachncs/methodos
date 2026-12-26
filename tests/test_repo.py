@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-import methodos.storage as repo_module
 from methodos.domain.schema import Node, ProceduralGraph
 from methodos.migrations import Migration, MigrationError, MigrationRunner
 from methodos.storage import (
@@ -33,6 +32,13 @@ from methodos.storage import (
     VectorIndex,
     build_repository,
 )
+
+
+class ReadOnlyQuarantineRepository(FilesystemRepository):
+    """Filesystem repository whose quarantine directory cannot be written."""
+
+    def quarantine(self, path: Path) -> Path:
+        raise OSError(f"read-only storage: {path}")
 
 
 def make_trajectory(query: str, score: float = 1.0) -> Trajectory:
@@ -208,21 +214,12 @@ class TestFilesystemRepository:
         assert not graph_path.exists()
         assert len(list(graph_path.parent.joinpath("corrupt").iterdir())) == 1
 
-    async def test_corrupt_graph_reports_quarantine_failure(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        repo = FilesystemRepository(root=tmp_path)
+    async def test_corrupt_graph_reports_quarantine_failure(self, tmp_path: Path) -> None:
+        repo = ReadOnlyQuarantineRepository(root=tmp_path)
         graph_path = tmp_path / "graphs" / "bad" / "graph.json"
         graph_path.parent.mkdir(parents=True)
         graph_path.write_text("{not-json", encoding="utf-8")
 
-        def fail_quarantine(path: Path) -> Path:
-            del path
-            raise OSError("read-only storage")
-
-        monkeypatch.setattr(repo_module, "_quarantine_file", fail_quarantine)
         with pytest.raises(CorruptRecordError, match="quarantine failed"):
             await repo.load_graph("bad")
 
@@ -316,21 +313,12 @@ class TestFilesystemRepository:
 
         assert not trajectory_path.exists()
 
-    async def test_corrupt_trajectory_reports_quarantine_failure(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        repo = FilesystemRepository(root=tmp_path)
+    async def test_corrupt_trajectory_reports_quarantine_failure(self, tmp_path: Path) -> None:
+        repo = ReadOnlyQuarantineRepository(root=tmp_path)
         trajectory_path = tmp_path / "graphs" / "g" / "trajectories" / "train.jsonl"
         trajectory_path.parent.mkdir(parents=True)
         trajectory_path.write_text("{not-json\n", encoding="utf-8")
 
-        def fail_quarantine(path: Path) -> Path:
-            del path
-            raise OSError("read-only storage")
-
-        monkeypatch.setattr(repo_module, "_quarantine_file", fail_quarantine)
         with pytest.raises(CorruptRecordError, match="quarantine failed"):
             [item async for item in repo.read_trajectories("g", "train")]
 
