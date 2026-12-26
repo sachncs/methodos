@@ -213,3 +213,84 @@ pre code {
 main:focus {
   outline: none;
 }
+
+/* Code blocks: toolbar + focusable scroll region */
+.code-block {
+  overflow: hidden;
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius);
+  background: var(--code-bg);
+}
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--code-border);
+  background: var(--paper-2);
+}
+.code-lang {
+  color: var(--muted);
+  font: 500 var(--text-xs) / 1 var(--font-mono);
+  letter-spacing: 0.06em;
+}
+.copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  min-width: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: 500 var(--text-xs) / 1 var(--font-sans);
+  cursor: pointer;
+}
+.copy-button:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--surface);
+}
+.copy-button svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+.copy-button[data-copied="true"] {
+  color: var(--accent-text);
+}
+.code-block pre,
+.prose .code-block pre {
+  margin: 0;
+  padding: 1rem 1.15rem;
+  border: 0;
+  border-radius: 0;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+}
+
+/* Callouts */
+.callout {
+  margin: 0 0 1.25rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent-text);
+  border-radius: var(--radius-sm);
+  background: var(--paper-2);
+  color: var(--ink-2);
+}
+.callout--warning {
+  border-left-color: #a2531b;
+}
+.callout-title {
+  margin: 0 0 0.25rem !important;
+  color: var(--ink);
+  font-weight: 650;
+}
+.callout > :last-child {
+  margin-bottom: 0;
+}

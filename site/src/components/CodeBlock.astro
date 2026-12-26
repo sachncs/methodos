@@ -1,0 +1,28 @@
+---
+/**
+ * Highlighted code with a language label, copy button and a focusable scroll
+ * region. Uses the same Shiki themes as rendered Markdown.
+ */
+import { Code } from "astro:components";
+import { codeToolbar } from "../lib/code";
+
+interface Props {
+  code: string;
+  lang?: string;
+  /** Optional caption shown in place of the language label. */
+  title?: string;
+  class?: string;
+}
+
+const { code, lang = "text", title, class: className } = Astro.props;
+const toolbar = codeToolbar(lang).replace(/(<span class="code-lang">)[^<]*/, (_m, open) => (title ? `${open}${title}` : _m));
+---
+<div class:list={["code-block", className]}>
+  <Fragment set:html={toolbar} />
+  <Code
+    code={code}
+    lang={lang as any}
+    themes={{ light: "github-light-default", dark: "github-dark-default" }}
+    defaultColor={false}
+  />
+</div>

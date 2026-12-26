@@ -1,0 +1,147 @@
+---
+import type { DocPage } from "../lib/docs";
+import { groupDocs } from "../lib/docs";
+import { url } from "../lib/site";
+
+interface Props {
+  pages: DocPage[];
+  current?: string;
+}
+
+const { pages, current } = Astro.props;
+const groups = groupDocs(pages);
+const currentTitle = pages.find((p) => p.slug === current)?.title ?? "Overview";
+---
+<details class="sidebar" data-sidebar>
+  <summary>
+    <span>Documentation</span>
+    <span class="current">{currentTitle}</span>
+  </summary>
+  <nav aria-label="Documentation">
+    <a class="overview" href={url("docs/")} aria-current={current ? undefined : "page"}>Overview</a>
+    {groups.map((group) => (
+      <div class="group">
+        <p class="group-label">{group.label}</p>
+        <ul>
+          {group.pages.map((page) => (
+            <li>
+              <a href={page.href} aria-current={page.slug === current ? "page" : undefined}>{page.title}</a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </nav>
+</details>
+
+<script>
+  // Always expanded on wide screens; collapsible disclosure on narrow ones.
+  const sidebar = document.querySelector<HTMLDetailsElement>("[data-sidebar]");
+  if (sidebar) {
+    const wide = window.matchMedia("(min-width: 1024px)");
+    const sync = () => {
+      sidebar.open = wide.matches;
+    };
+    sync();
+    wide.addEventListener("change", sync);
+  }
+</script>
+
+<style>
+  .sidebar {
+    font-size: var(--text-sm);
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 48px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin-left: 4px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg) translateY(-2px);
+    transition: transform 0.15s ease;
+  }
+  .sidebar[open] summary::after {
+    transform: rotate(-135deg) translateY(-2px);
+  }
+  .current {
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--muted);
+    font-weight: 400;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  nav {
+    padding: 12px 0 8px;
+  }
+  .group {
+    margin-top: 18px;
+  }
+  .group-label {
+    margin: 0 0 6px;
+    padding: 0 10px;
+    color: var(--muted);
+    font: 600 var(--text-xs) / 1.4 var(--font-mono);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  nav a {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--ink-2);
+    line-height: 1.35;
+  }
+  nav a:hover {
+    background: var(--paper-2);
+    color: var(--ink);
+  }
+  nav a[aria-current="page"] {
+    background: var(--paper-3);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--accent-text);
+  }
+  @media (max-width: 1023px) {
+    nav a {
+      min-height: 44px;
+    }
+  }
+  @media (min-width: 1024px) {
+    summary {
+      display: none;
+    }
+    nav {
+      padding-top: 0;
+    }
+    .overview {
+      margin-bottom: -6px;
+    }
+  }
+</style>

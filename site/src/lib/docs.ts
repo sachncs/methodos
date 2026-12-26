@@ -1,6 +1,7 @@
 import { getCollection, type CollectionEntry } from "astro:content";
 import { posix } from "node:path";
 import { REPO_BLOB, url } from "./site";
+import { enhanceCallouts, enhanceCodeBlocks } from "./code";
 
 export interface DocHeading {
   depth: number;
@@ -81,14 +82,14 @@ function escapeAttr(value: string): string {
 
 /** Post-process rendered Markdown HTML for the site. */
 export function transformHtml(html: string, known: Set<string>): string {
-  return (
+  const out =
     html
       // The page layout renders the title, so drop the document's own H1.
       .replace(/^\s*<h1[^>]*>[\s\S]*?<\/h1>\s*/, "")
       .replace(/href="([^"]*)"/g, (_m, href: string) => `href="${escapeAttr(rewriteHref(decodeEntities(href), known))}"`)
       .replace(/<\/table>/g, "</table></div>")
-      .replace(/<(h[2-4])[^>]*>([\s\S]*?)<\/\1>|<table>/g, labelTables())
-  );
+      .replace(/<(h[2-4])[^>]*>([\s\S]*?)<\/\1>|<table>/g, labelTables());
+  return enhanceCallouts(enhanceCodeBlocks(out));
 }
 
 /**

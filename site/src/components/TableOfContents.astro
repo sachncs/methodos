@@ -1,0 +1,154 @@
+---
+import type { DocHeading } from "../lib/docs";
+
+interface Props {
+  headings: DocHeading[];
+}
+
+const { headings } = Astro.props;
+---
+{headings.length > 1 && (
+  <details class="toc-details" data-toc-details>
+    <summary class="toc-title">On this page</summary>
+    <nav class="toc" aria-label="On this page" data-toc>
+      <ul>
+        {headings.map((h) => (
+          <li class={`depth-${h.depth}`}>
+            <a href={`#${h.slug}`} data-toc-link={h.slug}>{h.text}</a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  </details>
+)}
+
+<script>
+  // Scroll-spy: mark the last heading that has scrolled past the header.
+  const details = document.querySelector<HTMLDetailsElement>("[data-toc-details]");
+  if (details) {
+    const wide = window.matchMedia("(min-width: 1280px)");
+    const sync = () => {
+      details.open = wide.matches;
+    };
+    sync();
+    wide.addEventListener("change", sync);
+    // On narrow screens, collapse after choosing a section.
+    details.addEventListener("click", (event) => {
+      if (!wide.matches && (event.target as HTMLElement).closest("a")) details.open = false;
+    });
+  }
+
+  const toc = document.querySelector<HTMLElement>("[data-toc]");
+  if (toc) {
+    const links = [...toc.querySelectorAll<HTMLAnchorElement>("[data-toc-link]")];
+    const targets = links
+      .map((link) => document.getElementById(link.dataset.tocLink ?? ""))
+      .filter((el): el is HTMLElement => el !== null);
+    let frame = 0;
+
+    const update = () => {
+      frame = 0;
+      const offset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 80;
+      let active = targets[0];
+      for (const target of targets) {
+        if (target.getBoundingClientRect().top - offset <= 8) active = target;
+        else break;
+      }
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      if (atBottom) active = targets[targets.length - 1];
+      for (const link of links) {
+        const isActive = link.dataset.tocLink === active?.id;
+        link.classList.toggle("active", isActive);
+        if (isActive) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+    };
+
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    update();
+  }
+</script>
+
+<style>
+  .toc-details {
+    font-size: var(--text-sm);
+  }
+  .toc-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  .toc-title::-webkit-details-marker {
+    display: none;
+  }
+  .toc-title::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg) translateY(-2px);
+  }
+  .toc-details[open] .toc-title::after {
+    transform: rotate(-135deg) translateY(-2px);
+  }
+  .toc {
+    padding: 12px 0 4px;
+  }
+  @media (min-width: 1280px) {
+    .toc-title {
+      min-height: 0;
+      padding: 0;
+      border: 0;
+      background: none;
+      pointer-events: none;
+    }
+    .toc-title::after {
+      display: none;
+    }
+    .toc {
+      max-height: calc(100vh - var(--header-h) - 120px);
+      overflow-y: auto;
+      padding-top: 10px;
+    }
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    border-left: 1px solid var(--line);
+    list-style: none;
+  }
+  a {
+    display: block;
+    min-height: 32px;
+    margin-left: -1px;
+    padding: 5px 0 5px 14px;
+    border-left: 2px solid transparent;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .depth-3 a {
+    padding-left: 26px;
+  }
+  a:hover {
+    color: var(--ink);
+  }
+  a.active {
+    border-left-color: var(--accent-text);
+    color: var(--ink);
+    font-weight: 600;
+  }
+</style>

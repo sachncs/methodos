@@ -1,0 +1,34 @@
+---
+/** Behaviour for every [data-copy] button rendered by the code-block helpers. */
+---
+<div class="visually-hidden" aria-live="polite" data-copy-status></div>
+
+<script>
+  const status = document.querySelector<HTMLElement>("[data-copy-status]");
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  document.addEventListener("click", async (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy]");
+    if (!button) return;
+    const pre = button.closest(".code-block")?.querySelector("pre");
+    if (!pre) return;
+    const ok = await copyText((pre.textContent ?? "").replace(/\n$/, ""));
+    const label = button.querySelector<HTMLElement>("[data-copy-label]");
+    if (label) label.textContent = ok ? "Copied" : "Failed";
+    button.dataset.copied = String(ok);
+    if (status) status.textContent = ok ? "Copied to clipboard" : "Copy failed";
+    window.setTimeout(() => {
+      if (label) label.textContent = "Copy";
+      delete button.dataset.copied;
+      if (status) status.textContent = "";
+    }, 2000);
+  });
+</script>

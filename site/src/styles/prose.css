@@ -18,7 +18,6 @@
   color: var(--ink);
   line-height: 1.25;
   letter-spacing: -0.02em;
-  scroll-margin-top: calc(var(--header-h) + 24px);
 }
 
 .prose h2 {

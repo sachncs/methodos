@@ -1,5 +1,8 @@
 ---
 import BaseLayout from "./BaseLayout.astro";
+import DocsSidebar from "../components/DocsSidebar.astro";
+import TableOfContents from "../components/TableOfContents.astro";
+import PrevNext from "../components/PrevNext.astro";
 import "../styles/prose.css";
 import type { DocPage } from "../lib/docs";
 import { REPO_BLOB } from "../lib/site";
@@ -9,35 +12,68 @@ interface Props {
   pages: DocPage[];
 }
 
-const { page } = Astro.props;
+const { page, pages } = Astro.props;
+const index = pages.findIndex((p) => p.slug === page.slug);
+const prev = index > 0 ? pages[index - 1] : undefined;
+const next = index >= 0 && index < pages.length - 1 ? pages[index + 1] : undefined;
 ---
 <BaseLayout title={page.title} description={page.description} ogType="article">
-  <div class="docs wrap">
-    <article class="doc" data-pagefind-body>
-      <header class="doc-header">
-        <p class="eyebrow">{page.group}</p>
-        <h1>{page.title}</h1>
-      </header>
+  <div class="docs-grid wrap" data-pagefind-body>
+    <div class="docs-sidebar" data-pagefind-ignore>
+      <DocsSidebar pages={pages} current={page.slug} />
+    </div>
+
+    <header class="doc-header">
+      <p class="eyebrow">{page.group}</p>
+      <h1>{page.title}</h1>
+    </header>
+
+    <div class="docs-toc" data-pagefind-ignore>
+      <TableOfContents headings={page.headings} />
+    </div>
+
+    <article class="doc-body">
       <div class="prose">
         <slot />
       </div>
-      <p class="doc-source">
+      <p class="doc-source" data-pagefind-ignore>
         <a href={`${REPO_BLOB}/${page.source}`}>View the source of this page on GitHub <span aria-hidden="true">↗</span></a>
       </p>
+      <div data-pagefind-ignore>
+        <PrevNext prev={prev} next={next} />
+      </div>
     </article>
   </div>
 </BaseLayout>
 
 <style>
-  .docs {
-    padding: 48px 0 96px;
+  .docs-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "sidebar"
+      "header"
+      "toc"
+      "body";
+    gap: 0;
+    padding: 24px 0 96px;
   }
-  .doc {
-    min-width: 0;
+  .docs-sidebar {
+    grid-area: sidebar;
+    margin-bottom: 24px;
   }
   .doc-header {
+    grid-area: header;
     max-width: var(--measure);
+    margin-bottom: 1.5rem;
+  }
+  .docs-toc {
+    grid-area: toc;
     margin-bottom: 2rem;
+  }
+  .doc-body {
+    grid-area: body;
+    min-width: 0;
   }
   h1 {
     margin: 0.5rem 0 0;
@@ -45,6 +81,7 @@ const { page } = Astro.props;
     line-height: 1.1;
     letter-spacing: -0.035em;
     font-weight: 700;
+    overflow-wrap: break-word;
   }
   .doc-source {
     max-width: var(--measure);
@@ -58,5 +95,44 @@ const { page } = Astro.props;
   }
   .doc-source a:hover {
     color: var(--ink);
+  }
+  @media (min-width: 1024px) {
+    .docs-grid {
+      grid-template-columns: 232px minmax(0, 1fr);
+      grid-template-areas:
+        "sidebar header"
+        "sidebar toc"
+        "sidebar body";
+      grid-template-rows: auto auto 1fr;
+      column-gap: 56px;
+      padding-top: 48px;
+    }
+    .docs-sidebar {
+      position: sticky;
+      top: calc(var(--header-h) + 24px);
+      align-self: start;
+      max-height: calc(100vh - var(--header-h) - 48px);
+      margin: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .docs-toc {
+      max-width: var(--measure);
+    }
+  }
+  @media (min-width: 1280px) {
+    .docs-grid {
+      grid-template-columns: 232px minmax(0, 1fr) 220px;
+      grid-template-areas:
+        "sidebar header toc"
+        "sidebar body toc";
+      grid-template-rows: auto 1fr;
+    }
+    .docs-toc {
+      position: sticky;
+      top: calc(var(--header-h) + 24px);
+      align-self: start;
+      margin: 0;
+    }
   }
 </style>

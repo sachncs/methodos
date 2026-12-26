@@ -1,0 +1,68 @@
+---
+import type { DocPage } from "../lib/docs";
+
+interface Props {
+  prev?: DocPage;
+  next?: DocPage;
+}
+
+const { prev, next } = Astro.props;
+---
+{(prev || next) && (
+  <nav class="prev-next" aria-label="Previous and next pages">
+    {prev ? (
+      <a class="prev" href={prev.href} rel="prev">
+        <span class="dir">← Previous</span>
+        <span class="title">{prev.title}</span>
+      </a>
+    ) : <span />}
+    {next && (
+      <a class="next" href={next.href} rel="next">
+        <span class="dir">Next →</span>
+        <span class="title">{next.title}</span>
+      </a>
+    )}
+  </nav>
+)}
+
+<style>
+  .prev-next {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    max-width: var(--measure);
+    margin-top: 3rem;
+  }
+  a {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 14px 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  a:hover {
+    border-color: var(--ink);
+  }
+  .next {
+    grid-column: 2;
+    text-align: right;
+  }
+  .dir {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .title {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  @media (max-width: 520px) {
+    .prev-next {
+      grid-template-columns: 1fr;
+    }
+    .next {
+      grid-column: 1;
+    }
+  }
+</style>

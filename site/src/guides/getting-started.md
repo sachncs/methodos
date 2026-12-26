@@ -20,11 +20,12 @@ pip install "git+https://github.com/sachncs/methodos"
 ```
 
 Optional extras add capabilities on top of the SQLite-backed core:
+`postgres` (asyncpg, for horizontally scaled service deployments), `vec`
+(sqlite-vec, fuzzy graph matching) and `eval` (datasets, pandas and tiktoken
+for the HotpotQA harness).
 
 ```bash
-pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos"  # asyncpg, for scaled service deployments
-pip install "methodos[vec] @ git+https://github.com/sachncs/methodos"       # sqlite-vec, fuzzy graph match
-pip install "methodos[eval] @ git+https://github.com/sachncs/methodos"      # datasets/pandas/tiktoken for the HotpotQA harness
+pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos"
 ```
 
 ## Describe a procedure
