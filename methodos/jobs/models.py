@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
@@ -55,6 +56,22 @@ class EvolutionJobCounts:
     queued: int
     running: int
     failed: int
+
+    @classmethod
+    def from_status_counts(cls, values: Mapping[str, int]) -> EvolutionJobCounts:
+        """Build counts from a `{status: count}` mapping, defaulting to zero.
+
+        Args:
+            values: Job counts keyed by status.
+
+        Returns:
+            The queued, running and failed counts.
+        """
+        return cls(
+            queued=values.get("queued", 0),
+            running=values.get("running", 0),
+            failed=values.get("failed", 0),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
