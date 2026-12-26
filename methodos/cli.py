@@ -28,6 +28,7 @@ from typing import Annotated
 import typer
 import uvicorn
 
+from methodos.logs import LoggingConfigurator
 from methodos.repo import BackupRepository, Repository, Task, build_repository
 from methodos.schema import ProceduralGraph
 
@@ -40,14 +41,6 @@ cli = typer.Typer(
 )
 
 
-def configure_logging(verbose: bool) -> None:
-    """Configure root logger; --verbose sets DEBUG."""
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-
-
 @cli.callback()
 def main(
     verbose: Annotated[
@@ -56,7 +49,7 @@ def main(
     ] = False,
 ) -> None:
     """Methodos — queryable know-how for LLM agents."""
-    configure_logging(verbose)
+    LoggingConfigurator.from_env(verbose=verbose).configure()
 
 
 def build_repo_from_env() -> Repository:
