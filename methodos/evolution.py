@@ -42,7 +42,7 @@ from methodos.domain.schema import (
     ProceduralGraph,
 )
 from methodos.llm import LLMClient
-from methodos.repo import (
+from methodos.storage import (
     EvolutionAuditRepository,
     EvolutionEvent,
     Repository,

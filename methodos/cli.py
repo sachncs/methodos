@@ -30,7 +30,7 @@ import uvicorn
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
-from methodos.repo import BackupRepository, Repository, Task, build_repository
+from methodos.storage import BackupRepository, Repository, Task, build_repository
 
 logger = logging.getLogger(__name__)
 

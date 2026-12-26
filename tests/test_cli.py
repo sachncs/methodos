@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from methodos.cli import cli
 from methodos.domain.schema import Node, ProceduralGraph
-from methodos.repo import (
+from methodos.storage import (
     FilesystemRepository,
     SQLiteRepository,
     Task,

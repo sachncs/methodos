@@ -15,7 +15,7 @@ from syrupy.assertion import SnapshotAssertion
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.jobs import SQLiteEvolutionJobStore
 from methodos.llm import SQLiteCircuitBreaker, SQLiteTokenBudget
-from methodos.repo import (
+from methodos.storage import (
     EvolutionEvent,
     FilesystemRepository,
     SQLiteRepository,

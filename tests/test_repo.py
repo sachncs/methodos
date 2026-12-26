@@ -1,4 +1,4 @@
-"""Tests for `methodos.repo`."""
+"""Tests for `methodos.storage`."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-import methodos.repo as repo_module
+import methodos.storage as repo_module
 from methodos.domain.schema import Node, ProceduralGraph
 from methodos.migrations import Migration, MigrationError, MigrationRunner
-from methodos.repo import (
+from methodos.storage import (
     BackupRepository,
     CorruptRecordError,
     EvolutionEvent,

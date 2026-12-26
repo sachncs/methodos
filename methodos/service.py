@@ -58,7 +58,7 @@ from methodos.llm import (
     SQLiteTokenBudget,
     TokenPricing,
 )
-from methodos.repo import (
+from methodos.storage import (
     AtomicRepository,
     FilesystemRepository,
     GraphAlreadyExistsError,

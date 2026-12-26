@@ -15,7 +15,7 @@ from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, download_if_missing, load_task
 from methodos.adapter import AgentState, PGAdapter
 from methodos.domain.schema import ProceduralGraph
 from methodos.llm import LiteLLMClient
-from methodos.repo import Repository, build_repository
+from methodos.storage import Repository, build_repository
 
 logger = logging.getLogger(__name__)
 

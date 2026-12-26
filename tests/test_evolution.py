@@ -39,7 +39,7 @@ from methodos.evolution import (
     validate_candidate,
 )
 from methodos.llm import LLMClient
-from methodos.repo import SQLiteRepository, Task, Trajectory
+from methodos.storage import SQLiteRepository, Task, Trajectory
 from tests.conftest import (
     InMemoryRepository,
     ScriptedLLM,

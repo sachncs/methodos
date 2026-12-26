@@ -26,7 +26,7 @@ from methodos.domain.schema import (
 )
 from methodos.evolution import EvolutionEngine
 from methodos.llm import LiteLLMClient
-from methodos.repo import Task, build_repository
+from methodos.storage import Task, build_repository
 
 
 class LocalAgent:

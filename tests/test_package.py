@@ -16,7 +16,7 @@ PUBLIC_MODULES = (
     "methodos.jobs",
     "methodos.llm",
     "methodos.migrations",
-    "methodos.repo",
+    "methodos.storage",
     "methodos.domain.schema",
     "methodos.service",
 )

@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from methodos.repo import SQLiteRepository
 from methodos.service import create_app
+from methodos.storage import SQLiteRepository
 from tests.conftest import ScriptedLLM
 
 

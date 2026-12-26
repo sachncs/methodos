@@ -23,13 +23,6 @@ from methodos.jobs import (
     StoreBackedEvolutionRunner,
 )
 from methodos.llm import LiteLLMClient, LLMClient, ScopedTokenBudget
-from methodos.repo import (
-    FilesystemRepository,
-    Repository,
-    SQLiteRepository,
-    Task,
-    Trajectory,
-)
 from methodos.service import (
     EvolutionJobStatus,
     EvolveResponse,
@@ -47,6 +40,13 @@ from methodos.service import (
     validate_idempotency_key,
     validate_runtime_mode,
     validate_tenant_id,
+)
+from methodos.storage import (
+    FilesystemRepository,
+    Repository,
+    SQLiteRepository,
+    Task,
+    Trajectory,
 )
 from tests.conftest import ScriptedLLM
 

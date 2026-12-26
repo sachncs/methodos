@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from methodos.domain.schema import Node, ProceduralGraph
-from methodos.repo import SQLiteRepository
+from methodos.storage import SQLiteRepository
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

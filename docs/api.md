@@ -162,7 +162,7 @@ class PGAdapter:
     async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str: ...
 ```
 
-## `methodos.repo` — Persistence
+## `methodos.storage` — Persistence
 
 ```python
 class Repository(Protocol):
