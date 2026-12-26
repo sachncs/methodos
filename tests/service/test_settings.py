@@ -59,7 +59,6 @@ class TestServiceSettings:
         settings = ServiceSettings.from_env({})
         assert settings == ServiceSettings()
         assert not settings.authenticated
-        assert settings.credentials == ()
 
     def test_reads_every_variable(self) -> None:
         key = "k" * 16
@@ -84,7 +83,6 @@ class TestServiceSettings:
         assert settings.cors_origins == ("https://console.example",)
         assert settings.api_key_roles.for_key(key) == frozenset({"operator"})
         assert settings.authenticated
-        assert settings.credentials == (key,)
 
     def test_legacy_api_key_is_used_without_api_keys(self) -> None:
         settings = ServiceSettings.from_env({"METHODOS_API_KEY": " legacy "})
@@ -95,7 +93,7 @@ class TestServiceSettings:
             {"METHODOS_API_KEYS": "single", "METHODOS_TENANT_KEYS": "alpha:key-a, beta:key-b"}
         )
         assert dict(settings.tenant_keys) == {"alpha": "key-a", "beta": "key-b"}
-        assert settings.credentials == ("key-a", "key-b")
+        assert settings.api_keys == ("single",)
 
     @pytest.mark.parametrize(
         ("raw", "message"),

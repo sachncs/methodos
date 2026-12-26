@@ -345,8 +345,3 @@ class ServiceSettings:
     def authenticated(self) -> bool:
         """Whether requests must present an API or tenant key."""
         return bool(self.api_keys or self.tenant_keys)
-
-    @property
-    def credentials(self) -> tuple[str, ...]:
-        """Every key that can authenticate a request."""
-        return tuple(self.tenant_keys.values()) if self.tenant_keys else self.api_keys

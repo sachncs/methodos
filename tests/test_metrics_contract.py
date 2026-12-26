@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from methodos.service import create_app
+from methodos.service import ApiApplication
 from methodos.storage import SQLiteRepository
 from tests.conftest import ScriptedLLM
 
@@ -46,10 +46,10 @@ class MetricsContract:
 class TestMetricsContract:
     @pytest.fixture
     def client(self, tmp_path: Path) -> Iterator[TestClient]:
-        app = create_app(
+        app = ApiApplication.from_env(
             repo=SQLiteRepository(db_path=tmp_path / "metrics.db"),
             llm=ScriptedLLM(responses=["guidance"]),
-        )
+        ).build()
         with TestClient(app) as test_client:
             yield test_client
 

@@ -13,7 +13,7 @@ from syrupy.assertion import SnapshotAssertion
 
 from methodos.domain.schema import Node, ProceduralGraph
 from methodos.jobs import SQLiteEvolutionJobStore, StoreBackedEvolutionRunner
-from methodos.service import create_app
+from methodos.service import ApiApplication
 from methodos.storage import SQLiteRepository
 from tests.conftest import ScriptedLLM
 from tests.golden.normalizer import GoldenNormalizer
@@ -102,7 +102,7 @@ class TestGoldenApi:
         repo = SQLiteRepository(db_path=tmp_path / "golden.db")
         llm = ScriptedLLM(responses=["golden-guidance"] * 10)
         runner = StoreBackedEvolutionRunner(store=SQLiteEvolutionJobStore(tmp_path / "jobs.db"))
-        app = create_app(repo=repo, llm=llm, evolution_runner=runner)
+        app = ApiApplication.from_env(repo=repo, llm=llm, evolution_runner=runner).build()
         with TestClient(app) as client:
             yield client
 
@@ -117,7 +117,7 @@ class TestGoldenApi:
         )
         asyncio.run(repo.save_graph(graph))
         llm = ScriptedLLM(responses=["golden-guidance"] * 10)
-        with TestClient(create_app(repo=repo, llm=llm)) as client:
+        with TestClient(ApiApplication.from_env(repo=repo, llm=llm).build()) as client:
             yield client
 
     def test_openapi_contract(self, open_client: TestClient, snapshot: SnapshotAssertion) -> None:

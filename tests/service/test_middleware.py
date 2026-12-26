@@ -2,35 +2,37 @@
 
 from __future__ import annotations
 
-import pytest
-from starlette.types import Message
+import asyncio
 
+import pytest
+from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
+
+from methodos.service import ApiApplication, ApiKeyAuthenticator, ErrorResponder
 from methodos.service.middleware import (
     BufferedReceive,
     InMemoryRateLimiter,
     ObservedSend,
+    RequestHardeningMiddleware,
     RequestRejectedError,
+)
+from methodos.storage import SQLiteRepository
+from tests.conftest import ScriptedLLM
+from tests.service.support import (
+    AsgiExchange,
+    RecordingSend,
+    ScriptedReceive,
+    ServiceTestCase,
+    SlowReceive,
 )
 
 
-class ScriptedReceive:
-    """ASGI `receive` that returns queued messages in order."""
+class RecordingApp:
+    """ASGI app that reports the scope type it was called with."""
 
-    def __init__(self, *messages: Message) -> None:
-        self.messages = list(messages)
-
-    async def __call__(self) -> Message:
-        return self.messages.pop(0)
-
-
-class RecordingSend:
-    """ASGI `send` that records every message."""
-
-    def __init__(self) -> None:
-        self.messages: list[Message] = []
-
-    async def __call__(self, message: Message) -> None:
-        self.messages.append(message)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        del receive
+        await send({"type": "app.called", "scope": scope["type"]})
 
 
 class TestBufferedReceive:
@@ -98,3 +100,182 @@ class TestInMemoryRateLimiter:
         limiter.windows["a"].append(-1000.0)
         assert await limiter.consume_rate_limit("a", 1) == (True, 60)
         assert len(limiter.windows["a"]) == 1
+
+
+class TestRequestHardening(ServiceTestCase):
+    def test_response_has_request_id_and_security_headers(self, client: TestClient) -> None:
+        response = client.get("/health", headers={"x-request-id": "request-1"})
+        assert response.headers["x-request-id"] == "request-1"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["cache-control"] == "no-store"
+
+    @pytest.mark.parametrize("request_id", ["bad request", "/unsafe", "x" * 129])
+    def test_invalid_request_id_is_replaced(self, client: TestClient, request_id: str) -> None:
+        response = client.get("/health", headers={"x-request-id": request_id})
+        assert response.status_code == 200
+        assert response.headers["x-request-id"] != request_id
+        assert len(response.headers["x-request-id"]) == 36
+
+    def test_rejects_oversized_declared_body(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_MAX_BODY_BYTES", "10")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as size_client:
+            response = size_client.post(
+                "/v1/graphs",
+                headers={"content-length": "11"},
+                json={"id": "g2"},
+            )
+        assert response.status_code == 413
+        assert response.json()["code"] == "request_too_large"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+    def test_rejects_invalid_declared_body_length(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_MAX_BODY_BYTES", "10")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as size_client:
+            response = size_client.post(
+                "/v1/graphs",
+                headers={"content-length": "not-a-number"},
+                json={"id": "g2"},
+            )
+        assert response.status_code == 413
+        assert response.json()["code"] == "request_too_large"
+
+    async def test_rejects_oversized_streamed_body(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_MAX_BODY_BYTES", "10")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        exchange = AsgiExchange(
+            {"type": "http.request", "body": b'{"id":', "more_body": True},
+            {"type": "http.request", "body": b'"body-that-is-too-large"}', "more_body": False},
+        )
+
+        await exchange.run(app, "/v1/graphs")
+
+        assert exchange.status == 413
+
+    async def test_stops_processing_when_client_disconnects_during_upload(
+        self,
+        seeded_repo: SQLiteRepository,
+    ) -> None:
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        exchange = AsgiExchange({"type": "http.disconnect"})
+
+        await exchange.run(app, "/v1/graphs")
+
+        assert exchange.status == 499
+        assert b"client_disconnected" in exchange.body
+
+    async def test_times_out_slow_request_body(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_BODY_READ_TIMEOUT_SECONDS", "0.01")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        exchange = AsgiExchange()
+
+        await exchange.run(app, "/v1/graphs", SlowReceive(delay=1.0))
+
+        assert exchange.status == 408
+        assert b"request_timeout" in exchange.body
+
+    async def test_stops_processing_after_partial_body_disconnect(
+        self,
+        seeded_repo: SQLiteRepository,
+    ) -> None:
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        exchange = AsgiExchange(
+            {"type": "http.request", "body": b'{"id":', "more_body": True},
+            {"type": "http.disconnect"},
+        )
+
+        await exchange.run(app, "/v1/graphs")
+
+        assert exchange.status == 499
+        assert b"client_disconnected" in exchange.body
+
+    async def test_passes_through_non_http_scopes(self) -> None:
+        recorder = RecordingSend()
+        middleware = RequestHardeningMiddleware(
+            RecordingApp(),
+            authenticator=ApiKeyAuthenticator(),
+            rate_limiter=InMemoryRateLimiter(),
+            errors=ErrorResponder(),
+            rate_limit_per_minute=0,
+            max_body_bytes=10,
+            body_read_timeout_seconds=1.0,
+        )
+
+        await middleware({"type": "websocket"}, ScriptedReceive(), recorder)
+
+        assert recorder.messages == [{"type": "app.called", "scope": "websocket"}]
+
+    async def test_parallel_reads_keep_request_correlation(
+        self,
+        seeded_repo: SQLiteRepository,
+    ) -> None:
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as concurrent_client:
+            responses = await asyncio.gather(
+                *(asyncio.to_thread(concurrent_client.get, "/v1/graphs/g1") for _ in range(24))
+            )
+        assert all(response.status_code == 200 for response in responses)
+        request_ids = {response.headers["x-request-id"] for response in responses}
+        assert len(request_ids) == len(responses)
+
+    def test_rate_limit_returns_retryable_429(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_RATE_LIMIT_PER_MINUTE", "1")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as limited_client:
+            assert limited_client.get("/v1/graphs/g1").status_code == 200
+            response = limited_client.get("/v1/graphs/g1")
+            assert response.status_code == 429
+            assert response.headers["retry-after"] == "60"
+
+    def test_negative_rate_limit_configuration_fails_fast(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_RATE_LIMIT_PER_MINUTE", "-1")
+        with pytest.raises(ValueError, match="non-negative"):
+            ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM()).build()
+
+    def test_configured_cors_allows_declared_origin(
+        self,
+        seeded_repo: SQLiteRepository,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("METHODOS_CORS_ORIGINS", "https://console.example")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as cors_client:
+            response = cors_client.options(
+                "/v1/graphs/g1",
+                headers={
+                    "origin": "https://console.example",
+                    "access-control-request-method": "GET",
+                    "access-control-request-headers": "if-match",
+                },
+            )
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == "https://console.example"
+            assert "if-match" in response.headers["access-control-allow-headers"]
