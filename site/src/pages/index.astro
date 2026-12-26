@@ -1,287 +1,547 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
-import { url } from "../lib/site";
+import CodeBlock from "../components/CodeBlock.astro";
+import { REPO, REPO_BLOB, url } from "../lib/site";
 
-const loop = [
-  ["01", "Locate", "Match the last action to the part of the graph that matters now."],
-  ["02", "Guide", "Turn the local neighbourhood into concise, cached guidance."],
-  ["03", "Refine", "Score runs, propose edits, and keep only validated improvements."],
+const install = 'pip install "git+https://github.com/sachncs/methodos"';
+
+// Adapted from the README "At a glance" example, wrapped in asyncio.run so it
+// runs as a script.
+const example = `import asyncio
+
+from methodos import (
+    AgentState,
+    Attribute,
+    Edge,
+    LiteLLMClient,
+    Node,
+    PGAdapter,
+    ProceduralGraph,
+    Relation,
+)
+
+
+class MySolver:
+    """Any object with an async step(state) -> str satisfies Solver."""
+
+    async def step(self, state: AgentState) -> str:
+        # state.context holds the procedural guidance for this step.
+        return "search"
+
+
+graph = ProceduralGraph(
+    id="example",
+    nodes={
+        "start": Node(id="start"),
+        "search": Node(id="search", description="search Wikipedia"),
+        "answer": Node(id="answer"),
+    },
+    edges=[
+        Edge(
+            src="start",
+            dst="search",
+            relation=Relation.LEADS_TO,
+            attribute=Attribute(
+                condition="need information",
+                guidance="call search with focused query",
+                pitfalls="don't search with the full question",
+            ),
+        ),
+        Edge(
+            src="search",
+            dst="answer",
+            relation=Relation.LEADS_TO,
+            attribute=Attribute(
+                condition="have enough info",
+                guidance="synthesize a concise answer",
+                pitfalls="don't repeat observations",
+            ),
+        ),
+    ],
+    terminal_ids={"answer"},
+)
+
+
+async def main() -> None:
+    adapter = PGAdapter(
+        solver=MySolver(),
+        graph=graph,
+        llm=LiteLLMClient(model="gpt-4o-mini"),
+    )
+    trajectory: list[tuple[str, str]] = []
+    for _ in range(3):
+        action = await adapter.step(
+            query="What is the capital of France?",
+            trajectory=trajectory,
+        )
+        trajectory.append((action, "(host provides observation)"))
+
+
+asyncio.run(main())
+`;
+
+const online = [
+  ["Match", "The agent’s last action is matched to a node in the graph."],
+  ["Localize", "Only that node’s neighbourhood is extracted — 2 hops by default (guidance_hops=2)."],
+  ["Guide", "An LLM turns the subgraph into a short guidance paragraph, cached per (graph, action, observation)."],
+  ["Act", "The paragraph is placed in AgentState.context and your own solver picks the next action."],
 ];
-const architecture = [
-  ["Data contracts", "docs/api/"],
-  ["Architecture", "docs/architecture/"],
-  ["Runtime adapter", "docs/getting-started/#wrap-your-solver"],
-  ["Paper mapping", "docs/paper-mapping/"],
-  ["Deployment", "docs/deployment/"],
-  ["Evaluation", "docs/evaluation/"],
+
+const evolution = [
+  ["Diagnose", "Run the adapter on training tasks and record trajectories and scores."],
+  ["Refine", "A refiner LLM reads the traces and proposes typed edits: add or delete nodes and edges, update attributes."],
+  ["Validate", "Edits are applied structurally — candidates with cycles or unreachable nodes are rejected — then accepted only if the validation score did not regress."],
+  ["Remember", "Rejected candidates go into a bounded rejection memory that is shown to the refiner in later rounds."],
+];
+
+const fit = [
+  "Your agent repeats multi-step procedures — tool use, search, question answering.",
+  "You can score task outcomes, so graph edits can be validated before they are kept.",
+  "You want guidance you can read, diff and version, rather than retraining a model.",
+  "You already have a ReAct-style agent and want to keep it.",
+];
+const notFit = [
+  "Single-shot prompts with no procedure to follow.",
+  "No way to score outcomes — you can still hand-author a graph, but evolution needs a signal.",
+  "You need a package from PyPI or a stable 1.0 API: methodos is at 0.1.0 and installs from GitHub.",
+];
+
+const resources = [
+  { title: "Documentation", text: "Guides, API reference and operations.", href: url("docs/") },
+  { title: "Changelog", text: "What changed in each release.", href: `${REPO_BLOB}/CHANGELOG.md`, external: true },
+  { title: "Security", text: "How to report a vulnerability.", href: `${REPO_BLOB}/SECURITY.md`, external: true },
+  { title: "Contributing", text: "Development setup and quality gate.", href: `${REPO_BLOB}/CONTRIBUTING.md`, external: true },
 ];
 ---
 <BaseLayout
-  title="methodos — procedural memory for agents"
+  title="methodos — self-evolving procedural graphs for LLM agents"
   rawTitle
-  description="A typed procedural memory for LLM agents."
+  description="methodos wraps any ReAct-style agent with queryable procedural knowledge that improves itself from execution feedback. Open-source Python, Apache-2.0."
 >
-  <section id="top" class="hero wrap">
-    <div>
-      <p class="eyebrow">Open source · Python · Apache-2.0</p>
-      <h1>Give your agent<br /><em>a way forward.</em></h1>
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="eyebrow">Open source · Python 3.12+ · Apache-2.0</p>
+      <h1 id="hero-title">Self-evolving procedural graphs for LLM agents.</h1>
       <p class="lede">
-        Methodos is a typed procedural memory for LLM agents. It turns execution feedback into a graph of
-        better next steps — inspectable, local, and built to stay out of your way.
+        methodos wraps the agent you already have with a graph of <em>what to do next</em>. Each step, the agent
+        sees guidance from only the part of the graph that matters; offline, the graph is edited from execution
+        feedback and changes are kept only if they pass validation.
       </p>
-      <div class="actions">
-        <a class="button" href={url("docs/")}>Read the docs <span aria-hidden="true">→</span></a>
-        <a class="button button--ghost" href="#loop">See how it works <span aria-hidden="true">↓</span></a>
+      <div class="install">
+        <CodeBlock code={install} lang="bash" title="Install from GitHub" />
       </div>
+      <div class="actions">
+        <a class="button" href={url("docs/getting-started/")}>Get started <span aria-hidden="true">→</span></a>
+        <a class="button button--ghost" href={REPO}>View on GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="paper">
+        Implements <a href="https://arxiv.org/abs/2609.09153">Procedural Graphs: Self-Evolving Execution Structures for
+        LLM Agents</a> (Lu, Chen, Wu, Arık, 2026).
+      </p>
     </div>
     <div class="visual">
-      <small>procedural memory</small>
       <svg viewBox="0 0 560 500" role="img" aria-label="Procedural graph">
-        <circle cx="280" cy="250" r="120" fill="#f5f4ef" stroke="#d9d8d0" />
-        <circle cx="280" cy="250" r="58" fill="#131414" />
-        <circle cx="280" cy="250" r="16" fill="#c9f25f" />
-        <g fill="none" stroke="#77786f" stroke-width="2">
+        <circle class="halo" cx="280" cy="250" r="120" />
+        <g class="edges">
           <path d="M100 110C180 110 200 190 238 216M460 110C380 110 360 190 322 216M100 390C180 390 200 310 238 284M460 390C380 390 360 310 322 284" />
         </g>
-        <g fill="#f5f4ef" stroke="#131414" stroke-width="2">
+        <circle class="core" cx="280" cy="250" r="58" />
+        <circle class="dot" cx="280" cy="250" r="16" />
+        <g class="nodes">
           <circle cx="90" cy="100" r="11" />
           <circle cx="470" cy="100" r="11" />
           <circle cx="90" cy="400" r="11" />
           <circle cx="470" cy="400" r="11" />
         </g>
       </svg>
-      <small>what to do next</small>
     </div>
   </section>
 
-  <section class="signals" aria-label="Properties">
+  <section id="how-it-works" class="section" aria-labelledby="how-title">
     <div class="wrap">
-      <span>Queryable</span><span>Localized</span><span>Validated</span><span>Evolving</span>
-    </div>
-  </section>
-
-  <section id="loop" class="section wrap">
-    <p class="eyebrow">The loop</p>
-    <h2>Useful in the hot path.<br /><span>Improving off the hot path.</span></h2>
-    <p class="lede">
-      Runtime guidance stays separate from offline evolution, so experimentation never touches the live graph.
-    </p>
-    <div class="cards">
-      {loop.map(([n, title, text]) => (
-        <article>
-          <b>{n}</b>
-          <h3>{title}</h3>
-          <p>{text}</p>
-        </article>
-      ))}
-    </div>
-  </section>
-
-  <section id="architecture" class="dark">
-    <div class="wrap two">
-      <div>
-        <p class="eyebrow">A small core</p>
-        <h2>One primitive.<br /><span>Clear boundaries.</span></h2>
-        <p class="lede">Read the architecture in the product docs.</p>
-      </div>
-      <div class="modules">
-        {architecture.map(([name, path], i) => (
-          <a href={url(path)}>
-            <span>0{i + 1}　{name}</span>
-            <span aria-hidden="true">→</span>
-          </a>
+      <header class="section-head">
+        <p class="eyebrow">How it works</p>
+        <h2 id="how-title">Localized guidance in the hot path.</h2>
+        <p class="lede">
+          A procedural graph answers “what should I do now?” Nodes are actions; edges carry a condition, guidance
+          and pitfalls. At run time methodos never shows the agent the whole graph — only the neighbourhood around
+          where it is.
+        </p>
+      </header>
+      <ol class="steps">
+        {online.map(([title, text], i) => (
+          <li>
+            <span class="num">{String(i + 1).padStart(2, "0")}</span>
+            <h3>{title}</h3>
+            <p>{text}</p>
+          </li>
         ))}
+      </ol>
+    </div>
+  </section>
+
+  <section id="evolution" class="section section--alt" aria-labelledby="evo-title">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Self-evolution · Algorithm 1</p>
+        <h2 id="evo-title">The graph improves off the hot path.</h2>
+        <p class="lede">
+          Evolution runs offline, in rounds, against tasks you can score. A change to the graph is kept only when
+          it is structurally valid and does not lower the validation score.
+        </p>
+      </header>
+      <ol class="loop" aria-label="Evolution round">
+        {evolution.map(([title, text], i) => (
+          <li>
+            <span class="num">{String(i + 1).padStart(2, "0")}</span>
+            <h3>{title}</h3>
+            <p>{text}</p>
+          </li>
+        ))}
+      </ol>
+      <p class="note">
+        Source: README “Offline self-evolution” and <a href={url("docs/paper-mapping/")}>paper mapping</a> (§3.3,
+        App. B.6). Accepting on “did not regress” means a candidate with an equal validation score is kept.
+      </p>
+    </div>
+  </section>
+
+  <section id="example" class="section" aria-labelledby="example-title">
+    <div class="wrap example">
+      <header class="section-head">
+        <p class="eyebrow">Example</p>
+        <h2 id="example-title">Keep your agent. Add the graph.</h2>
+        <p class="lede">
+          Any object with an <code>async def step(state) -&gt; str</code> method is a <code>Solver</code>.
+          <code>PGAdapter</code> puts the guidance in <code>state.context</code> and calls it.
+        </p>
+        <ul class="facts">
+          <li>Imports are the package’s public API (<code>methodos/__init__.py</code>).</li>
+          <li><code>LiteLLMClient</code> uses litellm, so set the API key for the model you choose.</li>
+          <li>Persistence defaults to SQLite; Postgres is an optional extra.</li>
+        </ul>
+        <a class="button button--ghost" href={url("docs/getting-started/")}>Walk through it in the guide <span aria-hidden="true">→</span></a>
+      </header>
+      <CodeBlock code={example} lang="python" title="example.py" class="example-code" />
+    </div>
+  </section>
+
+  <section id="when" class="section section--alt" aria-labelledby="when-title">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">When to use it</p>
+        <h2 id="when-title">A good fit, and when it isn’t.</h2>
+      </header>
+      <div class="fit">
+        <div class="fit-card">
+          <h3>Use methodos when</h3>
+          <ul>{fit.map((item) => <li>{item}</li>)}</ul>
+        </div>
+        <div class="fit-card fit-card--no">
+          <h3>Look elsewhere when</h3>
+          <ul>{notFit.map((item) => <li>{item}</li>)}</ul>
+        </div>
       </div>
     </div>
   </section>
 
-  <section id="start" class="section wrap two">
-    <div>
-      <p class="eyebrow">Start here</p>
-      <h2>Keep the agent.<br /><span>Add the method.</span></h2>
-      <p class="lede">
-        Bring your own solver. Methodos speaks through a small async protocol, so the graph can sit beside the
-        agent you already have.
-      </p>
-      <a class="button" href={url("docs/getting-started/")}>Open the getting-started guide <span aria-hidden="true">→</span></a>
+  <section id="resources" class="section" aria-labelledby="resources-title">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Resources</p>
+        <h2 id="resources-title">Go further.</h2>
+      </header>
+      <ul class="resources">
+        {resources.map((r) => (
+          <li>
+            <a href={r.href}>
+              <strong>{r.title}{r.external && <span aria-hidden="true"> ↗</span>}</strong>
+              <span>{r.text}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
     </div>
-    <pre tabindex="0" aria-label="Install example"><code>$ pip install "git+https://github.com/sachncs/methodos"
-
-<span>from</span> methodos <span>import</span> PGAdapter, ProceduralGraph</code></pre>
   </section>
 </BaseLayout>
 
 <style>
   .hero {
-    min-height: 620px;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
     align-items: center;
     gap: 64px;
-    padding: 48px 0;
+    padding: 72px 0 88px;
   }
   .hero h1 {
-    margin: 24px 0;
-    font-size: clamp(3rem, 7vw, 5.5rem);
-    line-height: 0.95;
-    letter-spacing: -0.06em;
-    font-weight: 650;
+    margin: 18px 0 20px;
+    font-size: clamp(2.5rem, 5.4vw, 4.25rem);
+    line-height: 1.02;
+    letter-spacing: -0.045em;
+    font-weight: 700;
+    text-wrap: balance;
   }
-  .hero h1 em {
-    color: var(--accent-text);
+  .hero .lede em {
+    color: var(--ink);
     font-style: normal;
+    font-weight: 600;
+  }
+  .install {
+    max-width: 560px;
+    margin-top: 28px;
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
-    margin-top: 28px;
+    margin-top: 20px;
+  }
+  .paper {
+    max-width: 56ch;
+    margin: 24px 0 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .paper a,
+  .note a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--accent-text);
+    text-underline-offset: 3px;
   }
   .visual {
-    position: relative;
-    min-height: 460px;
     display: grid;
     place-items: center;
-    background: var(--paper-2);
+    aspect-ratio: 1 / 0.9;
+    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
-    overflow: hidden;
+    background: var(--paper-2);
   }
   .visual svg {
     width: 100%;
   }
-  .visual small {
-    position: absolute;
-    color: var(--muted);
-    font: var(--text-xs) var(--font-mono);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+  .halo {
+    fill: var(--paper);
+    stroke: var(--line-strong);
   }
-  .visual small:first-child {
-    top: 24px;
-    left: 28px;
+  .edges {
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 2;
   }
-  .visual small:last-child {
-    bottom: 24px;
-    right: 28px;
+  .core {
+    fill: #131414;
   }
-  .signals {
-    border-block: 1px solid var(--line);
+  .dot {
+    fill: var(--lime);
   }
-  .signals .wrap {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
+  .nodes circle {
+    fill: var(--paper);
+    stroke: var(--ink);
+    stroke-width: 2;
   }
-  .signals span {
-    padding: 18px 0;
-    color: var(--muted);
-    font: var(--text-xs) var(--font-mono);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    text-align: center;
-    border-right: 1px solid var(--line);
-  }
-  .signals span:first-child {
-    border-left: 1px solid var(--line);
-  }
+
   .section {
-    padding: 120px 0;
+    padding: 96px 0;
+    border-top: 1px solid var(--line);
   }
-  h2 {
-    margin: 16px 0 20px;
-    font-size: clamp(2.25rem, 4.5vw, 3.75rem);
-    line-height: 1;
-    letter-spacing: -0.05em;
+  .section--alt {
+    background: var(--paper-2);
   }
-  h2 span {
-    color: var(--muted);
+  .section-head {
+    max-width: 680px;
   }
-  .cards {
+  .section h2 {
+    margin: 12px 0 16px;
+    font-size: clamp(1.875rem, 3.6vw, 2.75rem);
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    font-weight: 700;
+    text-wrap: balance;
+  }
+  .section .lede {
+    margin: 0;
+  }
+
+  .steps,
+  .loop {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 1px;
-    margin-top: 64px;
-    background: var(--line);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin: 48px 0 0;
+    padding: 0;
+    list-style: none;
   }
-  .cards article {
-    padding: 32px;
-    background: var(--paper);
-  }
-  .cards b {
-    color: var(--accent-text);
-    font: var(--text-xs) var(--font-mono);
-  }
-  .cards h3 {
-    margin: 32px 0 12px;
-    font-size: 1.5rem;
-  }
-  .cards p {
-    color: var(--muted);
-    line-height: 1.5;
-  }
-  .dark {
-    padding: 120px 0;
-    background: #131414;
-    color: #f5f4ef;
-  }
-  .dark .eyebrow,
-  .dark .lede,
-  .dark h2 span {
-    color: #b4b9ae;
-  }
-  .two {
-    display: grid;
-    grid-template-columns: 0.85fr 1.15fr;
-    gap: 96px;
-  }
-  .modules {
-    border-top: 1px solid #3a3b37;
-  }
-  .modules a {
-    display: flex;
-    justify-content: space-between;
-    min-height: 44px;
-    padding: 20px 0;
-    border-bottom: 1px solid #3a3b37;
-    font: var(--text-sm) var(--font-mono);
-  }
-  .modules a:hover {
-    color: var(--lime);
-  }
-  .two pre {
-    align-self: center;
-    padding: 28px;
+  .steps li,
+  .loop li {
+    padding: 22px;
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    background: var(--paper-2);
-    color: var(--ink-2);
-    white-space: pre;
+    background: var(--surface);
   }
-  .two pre span {
+  .num {
     color: var(--accent-text);
+    font: 600 var(--text-xs) / 1 var(--font-mono);
   }
-  @media (max-width: 780px) {
-    .hero,
-    .two {
-      grid-template-columns: 1fr;
-      gap: 48px;
-      padding: 72px 0;
+  .steps h3,
+  .loop h3 {
+    margin: 14px 0 6px;
+    font-size: 1.125rem;
+    letter-spacing: -0.01em;
+  }
+  .steps p,
+  .loop p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.9375rem;
+    line-height: 1.55;
+  }
+  .loop {
+    counter-reset: loop;
+  }
+  .loop li {
+    position: relative;
+  }
+  .loop li:not(:last-child)::after {
+    content: "→";
+    position: absolute;
+    top: 18px;
+    right: 16px;
+    color: var(--muted);
+  }
+  .loop li:last-child::after {
+    content: "↺ next round";
+    position: absolute;
+    top: 18px;
+    right: 16px;
+    color: var(--muted);
+    font: var(--text-xs) var(--font-mono);
+  }
+  .note {
+    max-width: 72ch;
+    margin: 24px 0 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  .example {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    gap: 56px;
+    align-items: start;
+  }
+  .facts {
+    margin: 24px 0 28px;
+    padding-left: 1.2em;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+  }
+  .facts li {
+    margin: 6px 0;
+  }
+  .example-code :global(pre) {
+    max-height: 640px;
+  }
+
+  .fit {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 40px;
+  }
+  .fit-card {
+    padding: 26px 28px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .fit-card h3 {
+    margin: 0 0 12px;
+    font-size: 1.125rem;
+  }
+  .fit-card ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fit-card li {
+    position: relative;
+    margin: 10px 0;
+    padding-left: 28px;
+    color: var(--ink-2);
+    line-height: 1.55;
+  }
+  .fit-card li::before {
+    content: "✓";
+    position: absolute;
+    left: 0;
+    color: var(--accent-text);
+    font-weight: 700;
+  }
+  .fit-card--no li::before {
+    content: "–";
+    color: var(--muted);
+  }
+
+  .resources {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 36px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .resources a {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    height: 100%;
+    padding: 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .resources a:hover {
+    border-color: var(--ink);
+  }
+  .resources strong {
+    color: var(--ink);
+  }
+  .resources span {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 1023px) {
+    .steps,
+    .loop,
+    .resources {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .example {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 32px;
+    }
+  }
+  @media (max-width: 860px) {
     .hero {
-      min-height: auto;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 40px;
+      padding: 48px 0 64px;
     }
     .visual {
-      min-height: 340px;
+      max-width: 440px;
     }
-    .signals .wrap {
-      grid-template-columns: repeat(2, 1fr);
+  }
+  @media (max-width: 640px) {
+    .section {
+      padding: 64px 0;
     }
-    .section,
-    .dark {
-      padding: 80px 0;
-    }
-    .cards {
-      grid-template-columns: 1fr;
-      margin-top: 48px;
+    .steps,
+    .loop,
+    .resources,
+    .fit {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>
