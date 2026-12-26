@@ -1,0 +1,382 @@
+# serializer version: 1
+# name: TestGoldenCli.test_graph_lifecycle[filesystem]
+  list([
+    dict({
+      'args': 'init --graph-id empty',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created graph 'empty'
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id empty',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        Graph 'empty':
+          schema_version: 1
+          nodes: 0
+          edges: 0
+          terminals: 0
+          metadata: {}
+  
+      ''',
+    }),
+    dict({
+      'args': 'init --graph-id imported --from-path <tmp>/source.json',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created graph 'imported'
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id imported',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        Graph 'imported':
+          schema_version: 1
+          nodes: 2
+          edges: 0
+          terminals: 1
+          metadata: {'origin': 'golden'}
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id missing',
+      'exception': 'FileNotFoundError',
+      'exit_code': 1,
+      'output': '',
+    }),
+    dict({
+      'args': 'replay --graph-id imported',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        (no trajectories for graph 'imported' split='train')
+  
+      ''',
+    }),
+    dict({
+      'args': 'replay --graph-id imported --limit 0',
+      'exception': 'SystemExit',
+      'exit_code': 2,
+      'output': '''
+        Usage: methodos replay [OPTIONS]
+        Try 'methodos replay --help' for help.
+        ╭─ Error ──────────────────────────────────────────────────────────────────────────────────────────╮
+        │ Invalid value for '--limit': 0 is not in the range x>=1.                                         │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  
+      ''',
+    }),
+  ])
+# ---
+# name: TestGoldenCli.test_graph_lifecycle[sqlite]
+  list([
+    dict({
+      'args': 'init --graph-id empty',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created graph 'empty'
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id empty',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        Graph 'empty':
+          schema_version: 1
+          nodes: 0
+          edges: 0
+          terminals: 0
+          metadata: {}
+  
+      ''',
+    }),
+    dict({
+      'args': 'init --graph-id imported --from-path <tmp>/source.json',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created graph 'imported'
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id imported',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        Graph 'imported':
+          schema_version: 1
+          nodes: 2
+          edges: 0
+          terminals: 1
+          metadata: {'origin': 'golden'}
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --graph-id missing',
+      'exception': 'FileNotFoundError',
+      'exit_code': 1,
+      'output': '',
+    }),
+    dict({
+      'args': 'replay --graph-id imported',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        (no trajectories for graph 'imported' split='train')
+  
+      ''',
+    }),
+    dict({
+      'args': 'replay --graph-id imported --limit 0',
+      'exception': 'SystemExit',
+      'exit_code': 2,
+      'output': '''
+        Usage: methodos replay [OPTIONS]
+        Try 'methodos replay --help' for help.
+        ╭─ Error ──────────────────────────────────────────────────────────────────────────────────────────╮
+        │ Invalid value for '--limit': 0 is not in the range x>=1.                                         │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  
+      ''',
+    }),
+  ])
+# ---
+# name: TestGoldenCli.test_help_text
+  list([
+    dict({
+      'args': '--help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos [OPTIONS] COMMAND [ARGS]...                                                        
+                                                                                                            
+         Self-evolving procedural graph adapter for LLM agents.                                             
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --verbose             -v        Enable debug logging.                                            │
+        │ --install-completion            Install completion for the current shell.                        │
+        │ --show-completion               Show completion for the current shell, to copy it or customize   │
+        │                                 the installation.                                                │
+        │ --help                          Show this message and exit.                                      │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+        │ init            Create a new empty graph (or import one from JSON).                              │
+        │ inspect         Print a graph summary.                                                           │
+        │ serve           Start the FastAPI service via uvicorn.                                           │
+        │ replay          Print recent trajectories from the trajectory log.                               │
+        │ backup          Create an integrity-checked backup of the configured SQLite database.            │
+        │ verify-backup   Verify a SQLite backup's integrity and schema before restore.                    │
+        │ restore-backup  Restore a verified SQLite backup without overwriting a destination.              │
+        │ evolve          Run K rounds of self-evolution on the graph (thin wrapper).                      │
+        │ eval            Run methodos against a paper benchmark.                                          │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'init --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos init [OPTIONS]                                                                     
+                                                                                                            
+         Create a new empty graph (or import one from JSON).                                                
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --graph-id         <str>   Graph identifier to create. [default: default]                        │
+        │ --from-path        <path>  Import from existing graph JSON.                                      │
+        │ --help                     Show this message and exit.                                           │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'inspect --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos inspect [OPTIONS]                                                                  
+                                                                                                            
+         Print a graph summary.                                                                             
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --graph-id        <str>  Graph identifier to inspect. [default: default]                         │
+        │ --help                   Show this message and exit.                                             │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'serve --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos serve [OPTIONS]                                                                    
+                                                                                                            
+         Start the FastAPI service via uvicorn.                                                             
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --host                     <str>  [default: 127.0.0.1]                                           │
+        │ --port                     <int>  [default: 8000]                                                │
+        │ --reload    --no-reload           [default: no-reload]                                           │
+        │ --help                            Show this message and exit.                                    │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'replay --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos replay [OPTIONS]                                                                   
+                                                                                                            
+         Print recent trajectories from the trajectory log.                                                 
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --graph-id        <str>               Graph identifier whose trajectories to replay.             │
+        │                                       [default: default]                                         │
+        │ --split           <str>               Trajectory split (train/val/test). [default: train]        │
+        │ --limit           <int range> [x>=1]  Maximum trajectories to print. [default: 10]               │
+        │ --help                                Show this message and exit.                                │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'backup --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos backup [OPTIONS] {destination}                                                     
+                                                                                                            
+         Create an integrity-checked backup of the configured SQLite database.                              
+                                                                                                            
+        ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+        │ *    destination      <path>  Destination SQLite backup path. [required]                         │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --help          Show this message and exit.                                                      │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'verify-backup --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos verify-backup [OPTIONS] {source}                                                   
+                                                                                                            
+         Verify a SQLite backup's integrity and schema before restore.                                      
+                                                                                                            
+        ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+        │ *    source      <path>  SQLite backup path to verify. [required]                                │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --help          Show this message and exit.                                                      │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'restore-backup --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos restore-backup [OPTIONS] {source} {destination}                                    
+                                                                                                            
+         Restore a verified SQLite backup without overwriting a destination.                                
+                                                                                                            
+        ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+        │ *    source           <path>  Verified SQLite backup path. [required]                            │
+        │ *    destination      <path>  New SQLite database path to create. [required]                     │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --help          Show this message and exit.                                                      │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'evolve --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos evolve [OPTIONS]                                                                   
+                                                                                                            
+         Run K rounds of self-evolution on the graph (thin wrapper).                                        
+                                                                                                            
+         For full evolution runs use the Python SDK directly; this command                                  
+         exists for the common case of inspecting graph state after evolution.                              
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --graph-id          <str>                    Graph identifier to evolve. [default: default]      │
+        │ --k-rounds          <int range> [1<=x<=100]  Evolution rounds. [default: 10]                     │
+        │ --train-path        <path>                   JSONL of {query, expected} for train tasks.         │
+        │ --val-path          <path>                   JSONL of {query, expected} for val tasks.           │
+        │ --model             <str>                    LLM model identifier for refiner + scoring.         │
+        │                                              [default: gpt-4o-mini]                              │
+        │ --help                                       Show this message and exit.                         │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+    dict({
+      'args': 'eval --help',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+                                                                                                            
+         Usage: methodos eval [OPTIONS]                                                                     
+                                                                                                            
+         Run methodos against a paper benchmark.                                                            
+                                                                                                            
+        ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+        │ --benchmark        <str>                      Benchmark name (currently: hotpotqa).              │
+        │                                               [default: hotpotqa]                                │
+        │ --graph-id         <str>                      Optional graph to use during eval.                 │
+        │ --n                <int range> [1<=x<=10000]  Number of examples. [default: 200]                 │
+        │ --seed             <int>                      [default: 0]                                       │
+        │ --model            <str>                      LLM model for the eval solver.                     │
+        │                                               [default: gpt-4o-mini]                             │
+        │ --help                                        Show this message and exit.                        │
+        ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+        
+  
+      ''',
+    }),
+  ])
+# ---
