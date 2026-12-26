@@ -27,6 +27,12 @@ from methodos.storage.contracts import (
     Trajectory,
 )
 
+__all__ = [
+    "POSTGRES_MIGRATIONS",
+    "POSTGRES_SCHEMA",
+    "PostgresRepository",
+]
+
 logger = structlog.get_logger(__name__)
 
 POSTGRES_MIGRATIONS = MigrationRunner((Migration(version=1, statements=()),))

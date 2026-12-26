@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "BudgetExceededError",
+    "CircuitOpenError",
+    "LLMError",
+]
+
 
 class LLMError(RuntimeError):
     """Raised when an LLM backend fails after exhausting retries."""

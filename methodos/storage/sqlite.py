@@ -35,6 +35,14 @@ from methodos.storage.contracts import (
 )
 from methodos.storage.vector import SilentVectorIndex, VectorIndex
 
+__all__ = [
+    "SQLITE_MIGRATIONS",
+    "SQLITE_REQUIRED_TABLES",
+    "SQLITE_SCHEMA",
+    "SQLITE_SCHEMA_VERSION",
+    "SQLiteRepository",
+]
+
 logger = structlog.get_logger(__name__)
 # Operator-facing backup messages keep their historical logger name and text:
 # the CLI golden snapshots pin them.

@@ -16,6 +16,12 @@ import structlog
 from methodos.storage.backends import SQLITE_VEC, SqliteDatabase
 from methodos.storage.contracts import ScoredMatch
 
+__all__ = [
+    "SilentVectorIndex",
+    "SqliteVecIndex",
+    "VectorIndex",
+]
+
 logger = structlog.get_logger(__name__)
 
 

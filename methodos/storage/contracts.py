@@ -22,6 +22,20 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from methodos.domain.schema import ProceduralGraph
 
+__all__ = [
+    "BackupStore",
+    "CorruptRecordError",
+    "EvolutionEvent",
+    "GraphAlreadyExistsError",
+    "GraphRevisionConflictError",
+    "RateLimiter",
+    "Repository",
+    "ScoredMatch",
+    "StorageComponent",
+    "Task",
+    "Trajectory",
+]
+
 
 @dataclass(frozen=True, slots=True)
 class Task:

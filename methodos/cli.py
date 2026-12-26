@@ -30,6 +30,8 @@ from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
 from methodos.storage import BackupStore, Repository, StorageSettings, Task
 
+__all__ = ["MethodosCli", "cli"]
+
 logger = structlog.get_logger(__name__)
 
 
@@ -380,8 +382,6 @@ class MethodosCli:
 
 
 cli = MethodosCli().typer
-
-__all__ = ["MethodosCli", "cli"]
 
 
 if __name__ == "__main__":

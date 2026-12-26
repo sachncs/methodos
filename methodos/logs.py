@@ -17,6 +17,11 @@ from typing import TextIO
 import structlog
 from structlog.typing import Processor
 
+__all__ = [
+    "LoggingConfigurator",
+    "StandardErrorHandler",
+]
+
 
 class StandardErrorHandler(logging.StreamHandler):  # type: ignore[type-arg]
     """Stream handler that always writes to the current `sys.stderr`.

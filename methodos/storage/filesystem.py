@@ -37,6 +37,10 @@ from methodos.storage.contracts import (
     Trajectory,
 )
 
+__all__ = [
+    "FilesystemRepository",
+]
+
 logger = structlog.get_logger(__name__)
 
 

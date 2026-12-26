@@ -8,6 +8,14 @@ from __future__ import annotations
 
 from prometheus_client import Counter, Gauge, Histogram
 
+__all__ = [
+    "AUTH_FAILURES",
+    "EVOLUTION_JOBS",
+    "EVOLUTION_WORKER",
+    "HTTP_LATENCY",
+    "HTTP_REQUESTS",
+]
+
 HTTP_REQUESTS = Counter(
     "methodos_http_requests_total",
     "Total HTTP requests handled by methodos.",

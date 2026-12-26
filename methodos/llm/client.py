@@ -25,6 +25,13 @@ from methodos.llm.budget import TokenBudget
 from methodos.llm.errors import BudgetExceededError, CircuitOpenError, LLMError
 from methodos.llm.retry import RetryPolicy
 
+__all__ = [
+    "LLM_ATTEMPTS",
+    "FailoverLLMClient",
+    "LLMClient",
+    "LiteLLMClient",
+]
+
 logger = structlog.get_logger(__name__)
 llm_tracer = trace.get_tracer("methodos.llm")
 LLM_ATTEMPTS = Counter(

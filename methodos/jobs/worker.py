@@ -11,6 +11,11 @@ import structlog
 from methodos.jobs.models import EvolutionJob, EvolutionWorkerHealth, JobLeaseLostError
 from methodos.jobs.store import JobStore
 
+__all__ = [
+    "EvolutionJobExecutor",
+    "EvolutionJobWorker",
+]
+
 logger = structlog.get_logger(__name__)
 
 

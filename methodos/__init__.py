@@ -14,7 +14,9 @@ from methodos.domain.edits import (
     EditUpdateAttr,
 )
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
+from methodos.evolution import EvolutionEngine
 from methodos.llm import LiteLLMClient, LLMClient
+from methodos.storage import Repository, StorageSettings, Task, Trajectory
 
 __version__ = version("methodos")
 
@@ -28,6 +30,7 @@ __all__ = [
     "EditDeleteEdge",
     "EditDeleteNode",
     "EditUpdateAttr",
+    "EvolutionEngine",
     "GuidanceCache",
     "LLMClient",
     "LiteLLMClient",
@@ -35,6 +38,10 @@ __all__ = [
     "PGAdapter",
     "ProceduralGraph",
     "Relation",
+    "Repository",
     "Solver",
+    "StorageSettings",
+    "Task",
+    "Trajectory",
     "__version__",
 ]

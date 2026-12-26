@@ -27,6 +27,14 @@ from methodos.service.metrics import AUTH_FAILURES, HTTP_LATENCY, HTTP_REQUESTS
 from methodos.service.security import ApiKeyAuthenticator, RequestValidator
 from methodos.storage import RateLimiter
 
+__all__ = [
+    "BufferedReceive",
+    "InMemoryRateLimiter",
+    "ObservedSend",
+    "RequestHardeningMiddleware",
+    "RequestRejectedError",
+]
+
 logger = structlog.get_logger(__name__)
 request_tracer = trace.get_tracer("methodos.service")
 

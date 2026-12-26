@@ -17,6 +17,10 @@ from fastapi.responses import JSONResponse
 
 from methodos.service.metrics import AUTH_FAILURES
 
+__all__ = [
+    "ErrorResponder",
+]
+
 logger = structlog.get_logger(__name__)
 
 

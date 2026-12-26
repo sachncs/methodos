@@ -5,6 +5,10 @@ from __future__ import annotations
 from methodos.jobs.models import EvolutionJobStatus
 from methodos.jobs.store import JobStore
 
+__all__ = [
+    "StoreBackedEvolutionRunner",
+]
+
 
 class StoreBackedEvolutionRunner:
     """REST runner backed by a durable store and a separate worker process.

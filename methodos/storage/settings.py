@@ -27,6 +27,10 @@ from methodos.storage.postgres import PostgresRepository
 from methodos.storage.sqlite import SQLiteRepository
 from methodos.storage.vector import SilentVectorIndex, SqliteVecIndex, VectorIndex
 
+__all__ = [
+    "StorageSettings",
+]
+
 logger = structlog.get_logger(__name__)
 
 

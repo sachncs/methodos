@@ -30,6 +30,14 @@ import structlog
 
 from methodos.migrations import MigrationRunner
 
+__all__ = [
+    "ASYNCPG",
+    "SQLITE_VEC",
+    "OptionalDependency",
+    "PostgresPool",
+    "SqliteDatabase",
+]
+
 logger = structlog.get_logger(__name__)
 
 

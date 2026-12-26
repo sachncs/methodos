@@ -16,6 +16,13 @@ import structlog
 
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
+__all__ = [
+    "CircuitBreaker",
+    "InMemoryCircuitBreaker",
+    "PostgresCircuitBreaker",
+    "SQLiteCircuitBreaker",
+]
+
 logger = structlog.get_logger(__name__)
 
 
