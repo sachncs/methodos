@@ -13,7 +13,8 @@ from pydantic import BaseModel
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
-from methodos.evolution import EvolutionEngine, RejectionMemory, validate_candidate
+from methodos.evolution import EvolutionEngine, validate_candidate
+from methodos.evolution.memory import RejectionMemory
 from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
     ActionExecutor,

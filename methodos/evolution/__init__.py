@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import deque
 from collections.abc import Sequence
 
 from methodos.adapter import Solver
 from methodos.domain.analysis import GraphAnalyzer
 from methodos.domain.edits import Edit, GraphEditor
 from methodos.domain.schema import ProceduralGraph
+from methodos.evolution.memory import RejectionMemory
 from methodos.evolution.refiner import Refiner
 from methodos.evolution.rollout import ActionExecutor, NullActionExecutor, RolloutRunner
 from methodos.llm import LLMClient
@@ -66,35 +66,6 @@ def validate_candidate(
 # ----------------------------------------------------------------------------
 # RejectionMemory + EvolutionEngine
 # ----------------------------------------------------------------------------
-
-
-class RejectionMemory:
-    """Bounded FIFO of rejected candidates (paper §3.3 step 4)."""
-
-    def __init__(self, max_size: int = 32) -> None:
-        """Initialize the rejection FIFO.
-
-        Args:
-            max_size: Capacity; must be positive.
-        """
-        if max_size <= 0:
-            raise ValueError(f"max_size must be positive, got {max_size}")
-        self.max_size = max_size
-        self.store: deque[tuple[Edit, float]] = deque(maxlen=max_size)
-
-    def __len__(self) -> int:
-        """Return the number of stored rejections."""
-        return len(self.store)
-
-    def add(self, edits: Sequence[Edit], val_score: float) -> None:
-        """Record the first rejected edit as a marker for this rejection."""
-        if not edits:
-            return
-        self.store.append((edits[0], val_score))
-
-    def snapshot(self) -> list[tuple[Edit, float]]:
-        """Return a copy of stored rejections as a list of `(edit, score)`."""
-        return list(self.store)
 
 
 class EvolutionEngine:
@@ -270,6 +241,5 @@ class EvolutionEngine:
 
 __all__ = [
     "EvolutionEngine",
-    "RejectionMemory",
     "validate_candidate",
 ]
