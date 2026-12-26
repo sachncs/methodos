@@ -1,11 +1,11 @@
-"""Tests for `methodos.evolution` (Algorithm 1, EvolutionEngine, helpers)."""
+"""Tests for `methodos.evolution` (Algorithm 1 and its collaborators)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
 from pathlib import Path
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import BaseModel
@@ -13,16 +13,21 @@ from pydantic import BaseModel
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
-from methodos.evolution.engine import EvolutionEngine
-from methodos.evolution.gate import AcceptanceGate, MeanScoreGate, StructuralCheck
-from methodos.evolution.memory import RejectionMemory
-from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
-from methodos.evolution.rollout import (
+from methodos.evolution import (
+    AcceptanceGate,
     ActionExecutor,
+    EvolutionEngine,
+    MeanScoreGate,
     NullActionExecutor,
+    Refiner,
+    RefinerResponseParser,
+    RejectionMemory,
     RolloutBatch,
     RolloutResult,
     RolloutRunner,
+    RoundOutcome,
+    StructuralCheck,
+    TraceTail,
 )
 from methodos.llm import LLMClient
 from methodos.storage import SQLiteRepository, Task, Trajectory
@@ -34,43 +39,9 @@ from tests.conftest import (
     make_sample_graph,
 )
 
-# ----------------------------------------------------------------------------
-# TraceTail
-# ----------------------------------------------------------------------------
-
-
-class TestTraceTail:
-    def test_empty_traces(self) -> None:
-        assert TraceTail(max_tokens=100).render([]) == ""
-
-    def test_under_budget_returns_all(self) -> None:
-        t = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
-        text = TraceTail(max_tokens=1000).render([t])
-        assert "Task: q" in text
-        assert "A: a" in text
-        assert "O: b" in text
-
-    def test_over_budget_truncates_from_beginning(self) -> None:
-        # Build a long trajectory.
-        steps = tuple((f"a{i}", f"o{i}") for i in range(1000))
-        t = Trajectory(task=Task(query="q"), steps=steps, score=1.0)
-        text = TraceTail(max_tokens=10).render([t])  # char_budget = 40
-        assert "Task: q" not in text  # truncated from beginning
-        # Last step should be preserved
-        assert "a999" in text
-
-    def test_zero_max_tokens_returns_empty(self) -> None:
-        t = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
-        assert TraceTail(max_tokens=0).render([t]) == ""
-
-
-# ----------------------------------------------------------------------------
-# Rollouts
-# ----------------------------------------------------------------------------
-
 
 class RecordingActionExecutor:
-    """Test strategy proving rollouts use the injected action boundary."""
+    """Executor returning scripted observations and recording every action."""
 
     def __init__(self, observations: dict[str, str]) -> None:
         self.observations = observations
@@ -92,6 +63,74 @@ class HangingActionExecutor:
         self.started.set()
         await asyncio.Event().wait()
         return ""
+
+
+class RejectAllGate:
+    """Acceptance gate that rejects every candidate."""
+
+    def accepts(self, *, candidate: RolloutBatch, incumbent: RolloutBatch) -> bool:
+        del candidate, incumbent
+        return False
+
+
+class RefinerScriptLLM(LLMClient):
+    """LLM that answers refiner prompts with a fixed reply and guidance with ''."""
+
+    REFINER_MARKER = "Propose a JSON array of edits."
+
+    def __init__(self, refiner_reply: str = "[]") -> None:
+        self.refiner_reply = refiner_reply
+        self.calls: list[str] = []
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        user: str,
+        json_schema: type[BaseModel] | None = None,
+        temperature: float = 0.0,
+        budget_scope: str | None = None,
+    ) -> str:
+        del system, json_schema, temperature, budget_scope
+        self.calls.append(user)
+        return self.refiner_reply if self.REFINER_MARKER in user else ""
+
+    def refiner_calls(self) -> list[str]:
+        return [call for call in self.calls if self.REFINER_MARKER in call]
+
+
+class EditPayloads:
+    """Raw refiner edit payloads."""
+
+    ATTRIBUTE: ClassVar[dict[str, str]] = {"condition": "c", "guidance": "g", "pitfalls": "p"}
+
+    @classmethod
+    def add_edge(cls, src: str, dst: str) -> dict[str, Any]:
+        edge = {"src": src, "dst": dst, "relation": "leads_to", "attribute": cls.ATTRIBUTE}
+        return {"kind": "add_edge", "edge": edge}
+
+    @classmethod
+    def verify_step(cls) -> str:
+        """A valid proposal adding `verify -> answer`."""
+        return json.dumps(
+            [{"kind": "add_node", "node": {"id": "verify"}}, cls.add_edge("verify", "answer")]
+        )
+
+    @classmethod
+    def verify_detour(cls) -> str:
+        """A valid proposal routing `search -> verify -> answer`."""
+        return json.dumps(
+            [
+                {"kind": "add_node", "node": {"id": "verify"}},
+                cls.add_edge("search", "verify"),
+                cls.add_edge("verify", "answer"),
+            ]
+        )
+
+    @classmethod
+    def duplicate_node(cls) -> str:
+        """A structurally invalid proposal re-adding `search`."""
+        return json.dumps([{"kind": "add_node", "node": {"id": "search"}}])
 
 
 class TestRolloutResult:
@@ -135,7 +174,7 @@ class TestActionExecutors:
 
 
 class TestRolloutRunner:
-    """`RolloutRunner.run` loop termination rules."""
+    """`RolloutRunner` loop termination rules."""
 
     @staticmethod
     def runner(solver: Solver, executor: ActionExecutor, max_steps: int = 10) -> RolloutRunner:
@@ -174,6 +213,13 @@ class TestRolloutRunner:
         assert result.success is False
         assert result.trajectory.steps == (("search", ""),)
 
+    async def test_runs_until_max_steps_without_signal(self) -> None:
+        solver = SequenceSolver(actions=["a", "b", "c"])
+        result = await self.runner(solver, NullActionExecutor(), max_steps=3).run(
+            make_sample_graph(), Task(query="q")
+        )
+        assert [action for action, _ in result.trajectory.steps] == ["a", "b", "c"]
+
     async def test_terminate_success_marker(self) -> None:
         executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
         result = await self.runner(StaticSolver(action="search"), executor).run(
@@ -196,10 +242,7 @@ class TestRolloutRunner:
         batch = await self.runner(StaticSolver(action="search"), executor).run_all(
             make_sample_graph(), [Task(query="first"), Task(query="second")]
         )
-        assert [trajectory.task.query for trajectory in batch.trajectories] == [
-            "first",
-            "second",
-        ]
+        assert [trace.task.query for trace in batch.trajectories] == ["first", "second"]
         assert batch.mean_score == 1.0
 
     def test_terminal_markers_distinct(self) -> None:
@@ -208,356 +251,196 @@ class TestRolloutRunner:
         assert RolloutRunner.TERMINATE_FAILURE.startswith("__methodos_")
 
 
-# ----------------------------------------------------------------------------
-# Refiner
-# ----------------------------------------------------------------------------
+class TestTraceTail:
+    """`TraceTail.render` keeps the end of the concatenated traces."""
+
+    def test_empty_traces(self) -> None:
+        assert TraceTail(max_tokens=100).render([]) == ""
+
+    def test_under_budget_returns_all(self) -> None:
+        trace = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
+        text = TraceTail(max_tokens=1000).render([trace])
+        assert "Task: q" in text
+        assert "A: a" in text
+        assert "O: b" in text
+
+    def test_over_budget_truncates_from_beginning(self) -> None:
+        steps = tuple((f"a{index}", f"o{index}") for index in range(1000))
+        trace = Trajectory(task=Task(query="q"), steps=steps, score=1.0)
+        text = TraceTail(max_tokens=10).render([trace])
+        assert "Task: q" not in text
+        assert "a999" in text
+
+    def test_zero_max_tokens_returns_empty(self) -> None:
+        trace = Trajectory(task=Task(query="q"), steps=(("a", "b"),), score=1.0)
+        assert TraceTail(max_tokens=0).render([trace]) == ""
 
 
-class TestRefiner:
-    async def test_parses_valid_json(self) -> None:
-        edits_json = json.dumps(
+class TestRefinerResponseParser:
+    """`RefinerResponseParser.parse` converts replies into edits."""
+
+    def test_strips_markdown_fences(self) -> None:
+        raw = '```json\n[{"kind": "add_node", "node": {"id": "v"}}]\n```'
+        assert len(RefinerResponseParser().parse(raw)) == 1
+
+    def test_fence_without_newline_is_not_json(self) -> None:
+        assert RefinerResponseParser().parse("```[]```") == []
+
+    def test_invalid_json_returns_empty(self) -> None:
+        assert RefinerResponseParser().parse("not json at all") == []
+
+    def test_non_list_returns_empty(self) -> None:
+        assert RefinerResponseParser().parse('{"not": "a list"}') == []
+
+    def test_non_dict_items_are_skipped(self) -> None:
+        raw = json.dumps([1, "x", {"kind": "delete_node", "node_id": "a"}])
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
+
+    def test_malformed_edit_dropped(self) -> None:
+        raw = json.dumps(
             [
-                {"kind": "add_node", "node": {"id": "verify", "description": "verify answer"}},
+                {"kind": "add_node", "node": {"id": "ok"}},
+                {"kind": "add_node", "node": {"id": ".starts_with_dot"}},
+            ]
+        )
+        edits = RefinerResponseParser().parse(raw)
+        assert len(edits) == 1
+        assert isinstance(edits[0], EditAddNode)
+        assert edits[0].node.id == "ok"
+
+    def test_unknown_kind_dropped(self) -> None:
+        raw = json.dumps(
+            [{"kind": "add_node", "node": {"id": "ok"}}, {"kind": "make_coffee", "intensity": 1}]
+        )
+        assert len(RefinerResponseParser().parse(raw)) == 1
+
+    def test_every_edit_kind_parses(self) -> None:
+        raw = json.dumps(
+            [
+                {"kind": "add_node", "node": {"id": "a"}},
+                {"kind": "delete_node", "node_id": "a"},
+                EditPayloads.add_edge("a", "b"),
+                {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"},
                 {
-                    "kind": "add_edge",
-                    "edge": {
-                        "src": "answer",
-                        "dst": "verify",
-                        "relation": "leads_to",
-                        "attribute": {
-                            "condition": "produced",
-                            "guidance": "check",
-                            "pitfalls": "skip",
-                        },
-                    },
+                    "kind": "update_attr",
+                    "src": "a",
+                    "dst": "b",
+                    "relation": "replaces",
+                    "attribute": EditPayloads.ATTRIBUTE,
                 },
             ]
         )
-        llm = ScriptedLLM(responses=[edits_json])
-        graph = make_sample_graph()
-        result = await Refiner(llm=llm).propose(
-            graph=graph,
-            traces=[],
-            rejected=[],
-        )
-        assert len(result) == 2
-        assert isinstance(result[0], EditAddNode)
-        assert result[0].node.id == "verify"
+        kinds = [edit.kind for edit in RefinerResponseParser().parse(raw)]
+        assert kinds == ["add_node", "delete_node", "add_edge", "delete_edge", "update_attr"]
 
-    async def test_strips_markdown_fences(self) -> None:
-        fenced = '```json\n[{"kind": "add_node", "node": {"id": "v"}}]\n```'
-        result = await Refiner(llm=ScriptedLLM(responses=[fenced])).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
-        assert len(result) == 1
 
-    async def test_invalid_json_returns_empty(self) -> None:
+class TestRefiner:
+    """`Refiner.propose` prompt construction and parsing."""
+
+    async def test_parses_valid_json(self) -> None:
+        llm = ScriptedLLM(responses=[EditPayloads.verify_step()])
+        edits = await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        assert [edit.kind for edit in edits] == ["add_node", "add_edge"]
+        assert isinstance(edits[0], EditAddNode)
+        assert edits[0].node.id == "verify"
+
+    async def test_invalid_reply_returns_empty(self) -> None:
         llm = ScriptedLLM(responses=["not json at all"])
-        result = await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
-        assert result == []
-
-    async def test_non_list_returns_empty(self) -> None:
-        llm = ScriptedLLM(responses=['{"not": "a list"}'])
-        result = await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
-        assert result == []
-
-    async def test_malformed_edit_dropped_with_warning(self) -> None:
-        """A non-conforming item is dropped; the rest parse."""
-        llm = ScriptedLLM(
-            responses=[
-                json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "ok"}},
-                        {"kind": "add_node", "node": {"id": ".starts_with_dot"}},
-                    ]
-                )
-            ]
-        )
-        result = await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
-        assert len(result) == 1
-        first_edit = result[0]
-        assert isinstance(first_edit, EditAddNode)
-        assert first_edit.node.id == "ok"
-
-    async def test_unknown_kind_dropped(self) -> None:
-        llm = ScriptedLLM(
-            responses=[
-                json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "ok"}},
-                        {"kind": "make_coffee", "intensity": "high"},
-                    ]
-                )
-            ]
-        )
-        result = await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
-        assert len(result) == 1
+        edits = await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        assert edits == []
 
     async def test_prompt_includes_graph_and_traces(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        t = Trajectory(task=Task(query="Q"), steps=(("a", "b"),), score=1.0)
-        await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[t],
-            rejected=[],
-        )
+        trace = Trajectory(task=Task(query="Q"), steps=(("a", "b"),), score=1.0)
+        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[trace], rejected=[])
         user_prompt = llm.calls[0]["user"]
-        assert "Q" in user_prompt
+        assert "# Task: Q" in user_prompt
         assert "A: a" in user_prompt
         assert "O: b" in user_prompt
-        assert "test" in user_prompt  # graph id
+        assert "id=test" in user_prompt
 
     async def test_prompt_includes_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        rejection_edit = EditAddNode(node=Node(id="rej"))
-        await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[(rejection_edit, 0.3)],
-        )
+        rejected = [(EditAddNode(node=Node(id="rej")), 0.3)]
+        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=rejected)
         user_prompt = llm.calls[0]["user"]
         assert "REJECTED" in user_prompt
         assert "rej" in user_prompt
+        assert "val_score=0.300" in user_prompt
 
-    async def test_system_prompt_is_set(self) -> None:
+    async def test_prompt_marks_empty_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        await Refiner(llm=llm).propose(
-            graph=make_sample_graph(),
-            traces=[],
-            rejected=[],
-        )
+        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        assert "(no rejected edits yet)" in llm.calls[0]["user"]
+
+    async def test_system_prompt_and_temperature(self) -> None:
+        llm = ScriptedLLM(responses=["[]"])
+        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
         assert llm.calls[0]["system"] == Refiner.SYSTEM_PROMPT
+        assert llm.calls[0]["temperature"] == 0.0
 
-
-# ----------------------------------------------------------------------------
-# StructuralCheck
-# ----------------------------------------------------------------------------
+    def test_prompt_mentions_required_keys(self) -> None:
+        for token in ("JSON", "add_node", "add_edge", "leads_to", "attribute"):
+            assert token in Refiner.SYSTEM_PROMPT
 
 
 class TestStructuralCheck:
-    def test_returns_new_graph_on_success(self) -> None:
+    """`StructuralCheck.candidate` builds and checks candidates."""
+
+    @pytest.fixture
+    def attribute(self) -> Attribute:
+        return Attribute(condition="c", guidance="g", pitfalls="p")
+
+    def test_returns_new_graph_on_success(self, attribute: Attribute) -> None:
         graph = make_sample_graph()
-        attr = Attribute(condition="verified", guidance="loop back", pitfalls="skip")
-        # Add a new node with an edge to the terminal — every node can
-        # still reach the terminal, so validation passes.
         candidate = StructuralCheck().candidate(
             graph,
             [
                 EditAddNode(node=Node(id="verify", description="verify answer")),
                 EditAddEdge(
                     edge=Edge(
-                        src="verify",
-                        dst="answer",
-                        relation=Relation.LEADS_TO,
-                        attribute=attr,
+                        src="verify", dst="answer", relation=Relation.LEADS_TO, attribute=attribute
                     )
                 ),
             ],
         )
         assert candidate is not None
         assert "verify" in candidate.nodes
-        # Original unchanged
         assert "verify" not in graph.nodes
 
     def test_returns_none_on_malformed_edit(self) -> None:
-        graph = make_sample_graph()
-        # Add a node that already exists → raises in apply_edits
-        result = StructuralCheck().candidate(
-            graph,
-            [EditAddNode(node=Node(id="search"))],  # duplicate
+        candidate = StructuralCheck().candidate(
+            make_sample_graph(), [EditAddNode(node=Node(id="search"))]
         )
-        assert result is None
-
-    def test_returns_none_on_introducing_cycle_when_disallowed(self) -> None:
-        # Start → search → answer → start (cycle, no terminal reachable)
-        attr = Attribute(condition="c", guidance="g", pitfalls="p")
-        graph = ProceduralGraph(
-            id="g",
-            nodes={
-                "start": Node(id="start"),
-                "search": Node(id="search"),
-                "answer": Node(id="answer"),
-            },
-            edges=[
-                Edge(src="start", dst="search", relation=Relation.LEADS_TO, attribute=attr),
-                Edge(src="search", dst="answer", relation=Relation.LEADS_TO, attribute=attr),
-            ],
-            terminal_ids={"answer"},
-        )
-        # Adding an answer→start edge creates a cycle AND breaks terminal reachability.
-        cycle_edit = EditAddEdge(
-            edge=Edge(
-                src="answer",
-                dst="start",
-                relation=Relation.LEADS_TO,
-                attribute=attr,
-            )
-        )
-        candidate = StructuralCheck(allow_cycles=False).candidate(graph, [cycle_edit])
         assert candidate is None
 
-    def test_allows_cycles_when_enabled(self) -> None:
-        attr = Attribute(condition="c", guidance="g", pitfalls="p")
+    def test_returns_none_on_introducing_cycle_when_disallowed(self, attribute: Attribute) -> None:
+        cycle_edit = EditAddEdge(
+            edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
+        )
+        candidate = StructuralCheck(allow_cycles=False).candidate(make_sample_graph(), [cycle_edit])
+        assert candidate is None
+
+    def test_returns_none_on_unreachable_node(self) -> None:
+        candidate = StructuralCheck().candidate(
+            make_sample_graph(), [EditAddNode(node=Node(id="x"))]
+        )
+        assert candidate is None
+
+    def test_allows_cycles_when_enabled(self, attribute: Attribute) -> None:
         graph = ProceduralGraph(
             id="g",
             nodes={"a": Node(id="a"), "b": Node(id="b")},
             edges=[
-                Edge(src="a", dst="b", relation=Relation.LEADS_TO, attribute=attr),
-                Edge(src="b", dst="a", relation=Relation.LEADS_TO, attribute=attr),
+                Edge(src="a", dst="b", relation=Relation.LEADS_TO, attribute=attribute),
+                Edge(src="b", dst="a", relation=Relation.LEADS_TO, attribute=attribute),
             ],
             terminal_ids={"a", "b"},
         )
         candidate = StructuralCheck(allow_cycles=True).candidate(
             graph, [EditDeleteNode(node_id="a")]
         )
-        assert candidate is not None  # node a deleted, still valid
-
-
-# ----------------------------------------------------------------------------
-# RejectionMemory
-# ----------------------------------------------------------------------------
-
-
-class TestRejectionMemory:
-    def test_construction_rejects_non_positive_max_size(self) -> None:
-        with pytest.raises(ValueError, match="max_size must be positive"):
-            RejectionMemory(max_size=0)
-        with pytest.raises(ValueError, match="max_size must be positive"):
-            RejectionMemory(max_size=-1)
-
-    def test_empty_add_does_nothing(self) -> None:
-        mem = RejectionMemory(max_size=10)
-        mem.add([], 0.5)
-        assert len(mem) == 0
-
-    def test_records_marker(self) -> None:
-        mem = RejectionMemory(max_size=10)
-        edit = EditAddNode(node=Node(id="x"))
-        mem.add([edit], 0.3)
-        snap = mem.snapshot()
-        assert len(snap) == 1
-        first_edit = snap[0][0]
-        assert isinstance(first_edit, EditAddNode)
-        assert first_edit.node.id == "x"
-        assert snap[0][1] == 0.3
-
-    def test_evicts_oldest_at_capacity(self) -> None:
-        mem = RejectionMemory(max_size=2)
-        e1 = EditAddNode(node=Node(id="a"))
-        e2 = EditAddNode(node=Node(id="b"))
-        e3 = EditAddNode(node=Node(id="c"))
-        mem.add([e1], 0.1)
-        mem.add([e2], 0.2)
-        mem.add([e3], 0.3)
-        snap = mem.snapshot()
-        assert len(snap) == 2
-        first_edit = snap[0][0]
-        second_edit = snap[1][0]
-        assert isinstance(first_edit, EditAddNode)
-        assert isinstance(second_edit, EditAddNode)
-        assert first_edit.node.id == "b"
-        assert second_edit.node.id == "c"
-
-    def test_len(self) -> None:
-        mem = RejectionMemory(max_size=10)
-        assert len(mem) == 0
-        mem.add([EditAddNode(node=Node(id="a"))], 0.0)
-        assert len(mem) == 1
-
-
-# ----------------------------------------------------------------------------
-# EvolutionEngine
-# ----------------------------------------------------------------------------
-
-
-class TestEvolutionEngineConstruction:
-    def test_rejects_non_positive_k_rounds(self) -> None:
-        with pytest.raises(ValueError, match="k_rounds must be positive"):
-            EvolutionEngine(
-                llm=ScriptedLLM(),
-                repo=InMemoryRepository(),
-                train_tasks=[],
-                val_tasks=[],
-                solver=StaticSolver(),
-                k_rounds=0,
-            )
-
-    def test_rejects_non_positive_l_max(self) -> None:
-        with pytest.raises(ValueError, match="l_max_tokens must be positive"):
-            EvolutionEngine(
-                llm=ScriptedLLM(),
-                repo=InMemoryRepository(),
-                train_tasks=[],
-                val_tasks=[],
-                solver=StaticSolver(),
-                l_max_tokens=0,
-            )
-
-    def test_rejects_non_positive_max_steps(self) -> None:
-        with pytest.raises(ValueError, match="max_steps must be positive"):
-            EvolutionEngine(
-                llm=ScriptedLLM(),
-                repo=InMemoryRepository(),
-                train_tasks=[],
-                val_tasks=[],
-                solver=StaticSolver(),
-                max_steps=0,
-            )
-
-
-class ScriptedRoundLLM(LLMClient):
-    """LLM whose response is computed by a function over the call index.
-
-    The callable receives `(call_index, user_prompt)`. Use the prompt
-    content to discriminate refiner calls from rollout-guidance calls
-    (refiner prompts contain "Propose a JSON array of edits.").
-    """
-
-    def __init__(self, fn: Callable[[int, str], str]) -> None:
-        self.fn = fn
-        self.calls: list[str] = []
-
-    async def complete(
-        self,
-        *,
-        system: str,
-        user: str,
-        json_schema: type[BaseModel] | None = None,
-        temperature: float = 0.0,
-        budget_scope: str | None = None,
-    ) -> str:
-        del budget_scope
-        self.calls.append(user)
-        return self.fn(len(self.calls) - 1, user)
-
-    def is_refiner_call(self, index: int) -> bool:
-        return "Propose a JSON array of edits." in self.calls[index]
-
-
-class RejectAllGate:
-    """Acceptance gate that rejects every candidate."""
-
-    def accepts(self, *, candidate: RolloutBatch, incumbent: RolloutBatch) -> bool:
-        del candidate, incumbent
-        return False
+        assert candidate is not None
 
 
 class TestMeanScoreGate:
@@ -567,7 +450,9 @@ class TestMeanScoreGate:
     def batch(*successes: bool) -> RolloutBatch:
         trajectory = Trajectory(task=Task(query="q"), steps=(), score=0.0)
         return RolloutBatch(
-            results=tuple(RolloutResult(trajectory=trajectory, success=s) for s in successes)
+            results=tuple(
+                RolloutResult(trajectory=trajectory, success=success) for success in successes
+            )
         )
 
     def test_accepts_equal_scores(self) -> None:
@@ -586,251 +471,154 @@ class TestMeanScoreGate:
         assert isinstance(RejectAllGate(), AcceptanceGate)
 
 
-class TestEvolutionEngineRun:
-    """Algorithm 1 behavior end-to-end with deterministic doubles."""
+class TestRejectionMemory:
+    """`RejectionMemory` bounded FIFO."""
 
-    async def test_accepts_initial_when_no_edits(self) -> None:
-        # Refiner returns no edits → initial graph survives; engine
-        # still runs K rounds and returns the same graph.
-        llm = ScriptedRoundLLM(lambda i, _: "[]")
-        engine = EvolutionEngine(
+    def test_construction_rejects_non_positive_max_size(self) -> None:
+        with pytest.raises(ValueError, match="max_size must be positive"):
+            RejectionMemory(max_size=0)
+        with pytest.raises(ValueError, match="max_size must be positive"):
+            RejectionMemory(max_size=-1)
+
+    def test_empty_add_does_nothing(self) -> None:
+        memory = RejectionMemory(max_size=10)
+        memory.add([], 0.5)
+        assert len(memory) == 0
+
+    def test_records_marker(self) -> None:
+        memory = RejectionMemory(max_size=10)
+        memory.add([EditAddNode(node=Node(id="x")), EditDeleteNode(node_id="y")], 0.3)
+        snapshot = memory.snapshot()
+        assert len(snapshot) == 1
+        edit, score = snapshot[0]
+        assert isinstance(edit, EditAddNode)
+        assert edit.node.id == "x"
+        assert score == 0.3
+
+    def test_evicts_oldest_at_capacity(self) -> None:
+        memory = RejectionMemory(max_size=2)
+        for node_id, score in (("a", 0.1), ("b", 0.2), ("c", 0.3)):
+            memory.add([EditAddNode(node=Node(id=node_id))], score)
+        kept = [edit for edit, _ in memory.snapshot()]
+        assert [edit.node.id for edit in kept if isinstance(edit, EditAddNode)] == ["b", "c"]
+
+    def test_snapshot_is_a_copy(self) -> None:
+        memory = RejectionMemory(max_size=10)
+        memory.add([EditAddNode(node=Node(id="a"))], 0.0)
+        memory.snapshot().clear()
+        assert len(memory) == 1
+
+
+class TestEvolutionEngineConstruction:
+    """`EvolutionEngine` argument validation and wiring."""
+
+    @staticmethod
+    def engine(**overrides: Any) -> EvolutionEngine:
+        arguments: dict[str, Any] = {
+            "llm": ScriptedLLM(),
+            "repo": InMemoryRepository(),
+            "train_tasks": [],
+            "val_tasks": [],
+            "solver": StaticSolver(),
+        }
+        return EvolutionEngine(**(arguments | overrides))
+
+    def test_rejects_non_positive_k_rounds(self) -> None:
+        with pytest.raises(ValueError, match="k_rounds must be positive"):
+            self.engine(k_rounds=0)
+
+    def test_rejects_non_positive_l_max(self) -> None:
+        with pytest.raises(ValueError, match="l_max_tokens must be positive"):
+            self.engine(l_max_tokens=0)
+
+    def test_rejects_non_positive_max_steps(self) -> None:
+        with pytest.raises(ValueError, match="max_steps must be positive"):
+            self.engine(max_steps=0)
+
+    def test_defaults_to_mean_score_gate(self) -> None:
+        assert isinstance(self.engine().gate, MeanScoreGate)
+
+    def test_wires_configuration_into_collaborators(self) -> None:
+        engine = self.engine(l_max_tokens=123, max_steps=7, allow_cycles=True)
+        assert engine.refiner.context_tokens == 123
+        assert engine.runner.max_steps == 7
+        assert engine.structure.allow_cycles is True
+
+
+class TestEvolutionEngineRun:
+    """Algorithm 1 end to end with deterministic doubles."""
+
+    @staticmethod
+    def engine(
+        llm: LLMClient,
+        repo: InMemoryRepository | SQLiteRepository,
+        k_rounds: int = 1,
+        gate: AcceptanceGate | None = None,
+    ) -> EvolutionEngine:
+        return EvolutionEngine(
             llm=llm,
-            repo=InMemoryRepository(),
+            repo=repo,
             train_tasks=[Task(query="t1"), Task(query="t2")],
             val_tasks=[Task(query="v1")],
             solver=StaticSolver(action="FINISH"),
-            k_rounds=3,
+            k_rounds=k_rounds,
+            gate=gate,
         )
+
+    async def test_accepts_initial_when_no_edits(self) -> None:
+        repo = InMemoryRepository()
         graph = make_sample_graph()
-        result = await engine.run(graph)
-        # No edits proposed; same graph returned (deep copy).
-        assert result.id == graph.id
+        result = await self.engine(RefinerScriptLLM("[]"), repo, k_rounds=3).run(graph)
+        assert result == graph
+        assert [event.outcome for event in repo.evolution_events] == ["accepted"] * 3
 
     async def test_accepts_valid_candidate_on_improvement(self) -> None:
-        # The refiner proposes a valid add_node + add_edge pair; the
-        # rollout LLM is fed empty guidance text (no JSON).
-        def script(i: int, user: str) -> str:
-            if "Propose a JSON array of edits." in user:
-                return json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "verify", "description": "verify"}},
-                        {
-                            "kind": "add_edge",
-                            "edge": {
-                                "src": "verify",
-                                "dst": "answer",
-                                "relation": "leads_to",
-                                "attribute": {
-                                    "condition": "verified",
-                                    "guidance": "loop back",
-                                    "pitfalls": "skip",
-                                },
-                            },
-                        },
-                    ]
-                )
-            return ""
-
-        llm = ScriptedRoundLLM(script)
-        engine = EvolutionEngine(
-            llm=llm,
-            repo=InMemoryRepository(),
-            train_tasks=[Task(query="t")],
-            val_tasks=[Task(query="v")],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=1,
-        )
+        engine = self.engine(RefinerScriptLLM(EditPayloads.verify_step()), InMemoryRepository())
         result = await engine.run(make_sample_graph())
-        assert "verify" in result.nodes  # accepted
+        assert "verify" in result.nodes
 
     async def test_rejects_structurally_invalid_candidate(self) -> None:
-        # Refiner proposes a duplicate node (structurally invalid).
-        def script(i: int, user: str) -> str:
-            if "Propose a JSON array of edits." in user:
-                return json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "search"}},  # duplicate
-                    ]
-                )
-            return ""
-
-        llm = ScriptedRoundLLM(script)
-        engine = EvolutionEngine(
-            llm=llm,
-            repo=InMemoryRepository(),
-            train_tasks=[Task(query="t")],
-            val_tasks=[Task(query="v")],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=1,
-        )
+        repo = InMemoryRepository()
+        engine = self.engine(RefinerScriptLLM(EditPayloads.duplicate_node()), repo)
         result = await engine.run(make_sample_graph())
-        assert "search" in result.nodes  # original still there, no change
-        assert len(engine.rejection) == 1  # rejected candidate recorded
+        assert set(result.nodes) == {"start", "search", "answer"}
+        assert len(engine.rejection) == 1
+        event = repo.evolution_events[0]
+        assert event.outcome == RoundOutcome.REJECTED_STRUCTURAL.value
+        assert event.candidate_score is None
+        assert event.edit_count == 1
 
     async def test_rejection_memory_included_in_next_prompt(self) -> None:
-        # Round 1 refiner rejects a duplicate node; round 2 refiner
-        # prompt must contain the REJECTED marker.
-        def script(i: int, user: str) -> str:
-            if "Propose a JSON array of edits." in user:
-                return json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "search"}},  # duplicate
-                    ]
-                )
-            return ""
-
-        llm = ScriptedRoundLLM(script)
-        engine = EvolutionEngine(
-            llm=llm,
-            repo=InMemoryRepository(),
-            train_tasks=[Task(query="t")],
-            val_tasks=[Task(query="v")],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=2,
-        )
-        await engine.run(make_sample_graph())
-        # Round-2 refiner is the second refiner call.
-        refiner_indices = [i for i, call in enumerate(llm.calls) if llm.is_refiner_call(i)]
-        assert len(refiner_indices) == 2, "expected 2 refiner calls"
-        assert "REJECTED" in llm.calls[refiner_indices[1]]
+        llm = RefinerScriptLLM(EditPayloads.duplicate_node())
+        await self.engine(llm, InMemoryRepository(), k_rounds=2).run(make_sample_graph())
+        refiner_calls = llm.refiner_calls()
+        assert len(refiner_calls) == 2
+        assert "REJECTED" not in refiner_calls[0]
+        assert "REJECTED" in refiner_calls[1]
 
     async def test_persists_final_graph(self) -> None:
         repo = InMemoryRepository()
-        llm = ScriptedRoundLLM(lambda i, _: "[]")
-        engine = EvolutionEngine(
-            llm=llm,
-            repo=repo,
-            train_tasks=[Task(query="t")],
-            val_tasks=[Task(query="v")],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=1,
-        )
-        graph = make_sample_graph()
-        result = await engine.run(graph)
+        result = await self.engine(RefinerScriptLLM("[]"), repo).run(make_sample_graph())
         loaded = await repo.load_graph(result.id)
         assert loaded.id == result.id
         assert len(repo.evolution_events) == 1
         assert repo.evolution_events[0].outcome == "accepted"
 
-    async def test_persists_versioned_graph_with_compare_and_swap(
-        self,
-        tmp_path: Path,
-    ) -> None:
+    async def test_persists_versioned_graph_with_compare_and_swap(self, tmp_path: Path) -> None:
         repo = SQLiteRepository(db_path=tmp_path / "evolution.db")
         graph = make_sample_graph()
         await repo.save_graph(graph)
-        engine = EvolutionEngine(
-            llm=ScriptedRoundLLM(lambda i, _: "[]"),
-            repo=repo,
-            train_tasks=[],
-            val_tasks=[],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=1,
-        )
-
-        result = await engine.run(graph)
-
+        result = await self.engine(RefinerScriptLLM("[]"), repo).run(graph)
         assert result.revision == 1
         assert (await repo.load_graph(graph.id)).revision == 1
 
     async def test_persists_rejected_score_event(self) -> None:
-        llm = ScriptedRoundLLM(
-            lambda i, user: (
-                json.dumps(
-                    [
-                        {"kind": "add_node", "node": {"id": "verify"}},
-                        {
-                            "kind": "add_edge",
-                            "edge": {
-                                "src": "search",
-                                "dst": "verify",
-                                "relation": "leads_to",
-                                "attribute": {
-                                    "condition": "check",
-                                    "guidance": "verify",
-                                    "pitfalls": "skip",
-                                },
-                            },
-                        },
-                        {
-                            "kind": "add_edge",
-                            "edge": {
-                                "src": "verify",
-                                "dst": "answer",
-                                "relation": "leads_to",
-                                "attribute": {
-                                    "condition": "checked",
-                                    "guidance": "answer",
-                                    "pitfalls": "skip",
-                                },
-                            },
-                        },
-                    ]
-                )
-                if "Propose a JSON array of edits." in user
-                else ""
-            )
-        )
         repo = InMemoryRepository()
-        engine = EvolutionEngine(
-            gate=RejectAllGate(),
-            llm=llm,
-            repo=repo,
-            train_tasks=[Task(query="t")],
-            val_tasks=[Task(query="v")],
-            solver=StaticSolver(action="FINISH"),
-            k_rounds=1,
+        engine = self.engine(
+            RefinerScriptLLM(EditPayloads.verify_detour()), repo, gate=RejectAllGate()
         )
-
-        await engine.run(make_sample_graph())
-
+        result = await engine.run(make_sample_graph())
+        assert "verify" not in result.nodes
         assert repo.evolution_events[0].outcome == "rejected_score"
-
-
-class TestRefinerResponseParser:
-    """`RefinerResponseParser.parse` edge cases."""
-
-    def test_fence_without_newline_is_not_json(self) -> None:
-        assert RefinerResponseParser().parse("```[]```") == []
-
-    def test_non_dict_items_are_skipped(self) -> None:
-        raw = json.dumps([1, "x", {"kind": "delete_node", "node_id": "a"}])
-        edits = RefinerResponseParser().parse(raw)
-        assert [edit.kind for edit in edits] == ["delete_node"]
-
-    def test_every_edit_kind_parses(self) -> None:
-        attribute = {"condition": "c", "guidance": "g", "pitfalls": "p"}
-        raw = json.dumps(
-            [
-                {"kind": "add_node", "node": {"id": "a"}},
-                {"kind": "delete_node", "node_id": "a"},
-                {
-                    "kind": "add_edge",
-                    "edge": {
-                        "src": "a",
-                        "dst": "b",
-                        "relation": "leads_to",
-                        "attribute": attribute,
-                    },
-                },
-                {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "requires"},
-                {
-                    "kind": "update_attr",
-                    "src": "a",
-                    "dst": "b",
-                    "relation": "replaces",
-                    "attribute": attribute,
-                },
-            ]
-        )
-        kinds = [edit.kind for edit in RefinerResponseParser().parse(raw)]
-        assert kinds == ["add_node", "delete_node", "add_edge", "delete_edge", "update_attr"]
-
-
-class TestRefinerSystemPrompt:
-    def test_prompt_mentions_required_keys(self) -> None:
-        assert "JSON" in Refiner.SYSTEM_PROMPT
-        assert "add_node" in Refiner.SYSTEM_PROMPT
-        assert "add_edge" in Refiner.SYSTEM_PROMPT
-        assert "leads_to" in Refiner.SYSTEM_PROMPT
-        assert "attribute" in Refiner.SYSTEM_PROMPT
+        assert repo.evolution_events[0].candidate_score == 0.0
+        assert len(engine.rejection) == 1

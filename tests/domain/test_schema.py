@@ -2,19 +2,9 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
-
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
-from methodos.domain.edits import (
-    Edit,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteEdge,
-    EditDeleteNode,
-    EditUpdateAttr,
-)
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 
 
@@ -205,73 +195,3 @@ class TestProceduralGraph:
     def test_extra_field_rejected(self) -> None:
         with pytest.raises(ValidationError):
             ProceduralGraph.model_validate({"id": "g", "unknown": "x"})
-
-
-class TestEditUnion:
-    """Edit discriminated union parsing via TypeAdapter."""
-
-    adapter: ClassVar[TypeAdapter[Edit]] = TypeAdapter(Edit)
-
-    def test_parse_add_node(self) -> None:
-        raw = {"kind": "add_node", "node": {"id": "n1"}}
-        parsed = self.adapter.validate_python(raw)
-        assert isinstance(parsed, EditAddNode)
-        assert parsed.node.id == "n1"
-
-    def test_parse_delete_node(self) -> None:
-        raw = {"kind": "delete_node", "node_id": "old"}
-        parsed = self.adapter.validate_python(raw)
-        assert isinstance(parsed, EditDeleteNode)
-        assert parsed.node_id == "old"
-
-    def test_parse_add_edge(self) -> None:
-        raw = {
-            "kind": "add_edge",
-            "edge": {
-                "src": "a",
-                "dst": "b",
-                "relation": "leads_to",
-                "attribute": {"condition": "c", "guidance": "g", "pitfalls": "p"},
-            },
-        }
-        parsed = self.adapter.validate_python(raw)
-        assert isinstance(parsed, EditAddEdge)
-        assert parsed.edge.src == "a"
-        assert parsed.edge.relation is Relation.LEADS_TO
-
-    def test_parse_delete_edge(self) -> None:
-        raw = {"kind": "delete_edge", "src": "a", "dst": "b", "relation": "replaces"}
-        parsed = self.adapter.validate_python(raw)
-        assert isinstance(parsed, EditDeleteEdge)
-        assert parsed.relation is Relation.REPLACES
-
-    def test_parse_update_attr(self) -> None:
-        raw = {
-            "kind": "update_attr",
-            "src": "a",
-            "dst": "b",
-            "relation": "leads_to",
-            "attribute": {"condition": "c2", "guidance": "g2", "pitfalls": "p2"},
-        }
-        parsed = self.adapter.validate_python(raw)
-        assert isinstance(parsed, EditUpdateAttr)
-        assert parsed.attribute.condition == "c2"
-
-    def test_unknown_kind_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            self.adapter.validate_python({"kind": "add_node_with_cheese", "node": {"id": "x"}})
-
-    def test_missing_kind_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            self.adapter.validate_python({"node": {"id": "x"}})
-
-    def test_add_node_self_loop_rejected_via_inner_node_validator(self) -> None:
-        # EditAddNode has its own Node which has id validation
-        raw = {"kind": "add_node", "node": {"id": ".hidden"}}
-        with pytest.raises(ValidationError):
-            self.adapter.validate_python(raw)
-
-    def test_add_node_extra_rejected(self) -> None:
-        raw = {"kind": "add_node", "node": {"id": "n1", "extra": "x"}}
-        with pytest.raises(ValidationError):
-            self.adapter.validate_python(raw)

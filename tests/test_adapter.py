@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from methodos.adapter import (
@@ -10,13 +12,32 @@ from methodos.adapter import (
     PGAdapter,
     Solver,
 )
-from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from tests.conftest import (
     ScriptedLLM,
     SequenceSolver,
     StaticSolver,
     make_sample_graph,
 )
+
+
+class ProtocolSolver:
+    """Structurally satisfies `Solver` without inheriting from it."""
+
+    async def step(self, state: AgentState) -> str:
+        del state
+        return "ok"
+
+
+class NoStepSolver:
+    """Lacks `step`, so it does not satisfy `Solver`."""
+
+
+class BoomSolver:
+    """Solver that always raises."""
+
+    async def step(self, state: AgentState) -> str:
+        del state
+        raise ValueError("kaboom")
 
 
 class TestAgentState:
@@ -33,8 +54,6 @@ class TestAgentState:
         assert state.context == "ctx"
 
     def test_is_frozen(self) -> None:
-        import dataclasses
-
         state = AgentState(query="q", trajectory=(), context="")
         # Frozen dataclasses raise FrozenInstanceError on attribute assignment.
         assert dataclasses.is_dataclass(state)
@@ -56,16 +75,9 @@ class TestSolverProtocol:
     """`Solver` is a runtime-checkable Protocol."""
 
     def test_satisfies_protocol(self) -> None:
-        class ProtocolSolver:
-            async def step(self, state: AgentState) -> str:
-                return "ok"
-
         assert isinstance(ProtocolSolver(), Solver)
 
     def test_does_not_satisfy_without_step(self) -> None:
-        class NoStepSolver:
-            pass
-
         assert not isinstance(NoStepSolver(), Solver)
 
 
@@ -288,10 +300,6 @@ class TestPGAdapterStep:
         assert state.trajectory == (("a", "1"), ("b", "2"), ("c", "3"))
 
     async def test_solver_propagates_exceptions(self) -> None:
-        class BoomSolver:
-            async def step(self, state: AgentState) -> str:
-                raise ValueError("kaboom")
-
         adapter = PGAdapter(
             solver=BoomSolver(),
             graph=make_sample_graph(),
@@ -300,22 +308,33 @@ class TestPGAdapterStep:
         with pytest.raises(ValueError, match="kaboom"):
             await adapter.step(query="q", trajectory=[])
 
-    async def test_uses_h_hop_neighborhood(self) -> None:
-        """The default guidance_hops=2 selects a 2-hop neighborhood."""
+    async def test_rejects_non_keyword_agent_state(self) -> None:
+        with pytest.raises(TypeError):
+            AgentState("q", (), "")  # type: ignore[call-arg]
+
+
+class TestPGAdapterLocate:
+    """`PGAdapter.locate` matches the last action and extracts its neighbourhood."""
+
+    def test_matched_action_uses_h_hop_neighborhood(self) -> None:
+        adapter = PGAdapter(solver=StaticSolver(), graph=make_sample_graph(), llm=ScriptedLLM())
+        assert set(adapter.locate("search").nodes) == {"search", "answer"}
+
+    def test_hops_limit_the_neighborhood(self) -> None:
+        adapter = PGAdapter(
+            solver=StaticSolver(), graph=make_sample_graph(), llm=ScriptedLLM(), guidance_hops=0
+        )
+        assert set(adapter.locate("start").nodes) == {"start"}
+
+    def test_unmatched_action_returns_full_graph(self) -> None:
         graph = make_sample_graph()
-        # Verify the helper directly (adapter construction is covered
-        # by other tests). The 2-hop neighborhood from "search" is
-        # {"search", "answer"}.
-        sub = NeighborhoodExtractor(hops=2).extract(graph, "search")
-        assert set(sub.nodes.keys()) == {"search", "answer"}
+        adapter = PGAdapter(solver=StaticSolver(), graph=graph, llm=ScriptedLLM())
+        assert adapter.locate("nope") is graph
 
-
-class TestMatchNodeIntegration:
-    """Smoke test for `ActionMatcher` on the sample graph."""
-
-    def test_match_node_called_with_last_action(self) -> None:
-        graph = make_sample_graph()
-        # Direct verification: ActionMatcher on the sample graph nodes.
-        assert ActionMatcher().match("start", graph.nodes) == "start"
-        assert ActionMatcher().match("answer", graph.nodes) == "answer"
-        assert ActionMatcher().match("nope", graph.nodes) is None
+    async def test_guidance_prompt_uses_located_subgraph(self) -> None:
+        llm = ScriptedLLM(responses=["g"])
+        adapter = PGAdapter(
+            solver=StaticSolver(), graph=make_sample_graph(), llm=llm, guidance_hops=0
+        )
+        await adapter.step(query="q", trajectory=[("answer", "done")])
+        assert "# Subgraph: test::sub::answer::h0" in llm.calls[0]["user"]
