@@ -279,7 +279,7 @@ class EvolutionJobWorker:
             await self.execute_with_lease(job)
         except asyncio.CancelledError:
             trace.get_current_span().set_attribute("methodos.outcome", "cancelled")
-            await self.record_cancellation(job)
+            await self.release_after_cancellation(job)
             raise
         except JobLeaseLostError:
             trace.get_current_span().set_attribute("methodos.outcome", "lease_lost")
@@ -301,23 +301,35 @@ class EvolutionJobWorker:
         logger.info("evolution_job_succeeded", job_id=job.job_id, graph_id=job.graph_id)
         return "succeeded"
 
-    async def record_cancellation(self, job: EvolutionJob) -> None:
-        """Persist that `job` was cancelled, logging rather than raising on failure.
+    async def release_after_cancellation(self, job: EvolutionJob) -> None:
+        """Hand a job back to the queue after the worker itself was cancelled.
+
+        Worker cancellation means shutdown or redeploy, not a decision about
+        the job, so the job is requeued for another worker, or marked failed
+        once `max_attempts` claims are used up, the same way an expired
+        lease is recovered. A failure to persist this is logged rather than
+        raised, so the original cancellation propagates; the lease then
+        expires and `recover_expired` requeues the job.
 
         Args:
-            job: The cancelled job.
+            job: The claimed job the worker was running.
         """
+        retry = job.attempt_count < self.max_attempts
+        status = "queued" if retry else "failed"
+        detail = "worker cancelled; retrying" if retry else "worker cancelled; retry limit reached"
         try:
             await self.store.update(
-                job.job_id,
-                status="cancelled",
-                detail="worker cancelled",
-                lease_token=job.lease_token,
+                job.job_id, status=status, detail=detail, lease_token=job.lease_token
             )
         except Exception:
-            logger.exception("evolution_job_cancellation_not_persisted", job_id=job.job_id)
+            logger.exception("evolution_job_release_not_persisted", job_id=job.job_id)
         else:
-            logger.info("evolution_job_cancelled", job_id=job.job_id)
+            logger.info(
+                "evolution_job_released_after_cancellation",
+                job_id=job.job_id,
+                status=status,
+                attempt_count=job.attempt_count,
+            )
 
     async def record_failure(self, job: EvolutionJob) -> str:
         """Requeue a failed job, or mark it failed once attempts are exhausted.

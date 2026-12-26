@@ -94,8 +94,8 @@ class FlakyRenewalStore(SQLiteEvolutionJobStore):
         return await super().renew_lease(job_id, lease_token, lease_seconds=lease_seconds)
 
 
-class UnavailableCancellationStore(SQLiteEvolutionJobStore):
-    """Store that fails to persist the `cancelled` status."""
+class UnavailableReleaseStore(SQLiteEvolutionJobStore):
+    """Store that fails to persist any status transition."""
 
     async def update(
         self,
@@ -105,9 +105,8 @@ class UnavailableCancellationStore(SQLiteEvolutionJobStore):
         detail: str | None = None,
         lease_token: str | None = None,
     ) -> EvolutionJob:
-        if status == "cancelled":
-            raise OSError("simulated status-store outage")
-        return await super().update(job_id, status=status, detail=detail, lease_token=lease_token)
+        del job_id, status, detail, lease_token
+        raise OSError("simulated status-store outage")
 
 
 class FlakyClaimStore(SQLiteEvolutionJobStore):
@@ -474,7 +473,7 @@ class TestEvolutionJobWorker(JobStoreFixtures):
         assert time.monotonic() - started < 0.6
         assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
 
-    async def test_worker_records_failure_and_cancellation(
+    async def test_worker_records_exhausted_failure(
         self,
         store: SQLiteEvolutionJobStore,
     ) -> None:
@@ -485,12 +484,40 @@ class TestEvolutionJobWorker(JobStoreFixtures):
         assert failed_record is not None
         assert failed_record.status == "failed"
 
-        cancelled = await store.create_or_get(graph_id="graph-2", k_rounds=2, idempotency_key=None)
+    async def test_worker_cancellation_requeues_the_job(
+        self,
+        store: SQLiteEvolutionJobStore,
+    ) -> None:
+        job = await store.create_or_get(graph_id="graph-2", k_rounds=2, idempotency_key=None)
+        worker = EvolutionJobWorker(store, SlowExecutor(5), max_attempts=2, lease_seconds=5)
+        running = asyncio.create_task(worker.run_once())
+        while (current := await store.get(job.job_id)) is not None and current.status != "running":
+            await asyncio.sleep(0.01)
+        running.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await EvolutionJobWorker(store, RaisingExecutor(asyncio.CancelledError())).run_once()
-        cancelled_record = await store.get(cancelled.job_id)
-        assert cancelled_record is not None
-        assert cancelled_record.status == "cancelled"
+            await running
+        requeued = await store.get(job.job_id)
+        assert requeued is not None
+        assert (requeued.status, requeued.lease_token) == ("queued", None)
+        assert requeued.detail == "worker cancelled; retrying"
+        assert await EvolutionJobWorker(store, RecordingExecutor()).run_once()
+        completed = await store.get(job.job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+
+    async def test_worker_cancellation_fails_the_job_after_the_last_attempt(
+        self,
+        store: SQLiteEvolutionJobStore,
+    ) -> None:
+        job = await store.create_or_get(graph_id="graph-3", k_rounds=1, idempotency_key=None)
+        with pytest.raises(asyncio.CancelledError):
+            await EvolutionJobWorker(
+                store, RaisingExecutor(asyncio.CancelledError()), max_attempts=1
+            ).run_once()
+        exhausted = await store.get(job.job_id)
+        assert exhausted is not None
+        assert exhausted.status == "failed"
+        assert exhausted.detail == "worker cancelled; retry limit reached"
 
     async def test_worker_preserves_cancellation_when_status_update_fails(
         self,
@@ -501,7 +528,7 @@ class TestEvolutionJobWorker(JobStoreFixtures):
             k_rounds=1,
             idempotency_key=None,
         )
-        outage_store = UnavailableCancellationStore(store.database_path)
+        outage_store = UnavailableReleaseStore(store.database_path)
         worker = EvolutionJobWorker(outage_store, RaisingExecutor(asyncio.CancelledError()))
         with pytest.raises(asyncio.CancelledError):
             await worker.run_once()
