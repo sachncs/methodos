@@ -111,7 +111,12 @@ class FilesystemRepository:
         quarantine_dir.mkdir(parents=True, exist_ok=True)
         destination = quarantine_dir / f"{path.name}.{time.time_ns()}.corrupt"
         os.replace(path, destination)
-        logger.warning("corrupt_record_quarantined", path=str(path), destination=str(destination))
+        logger.warning(
+            "corrupt_record_quarantined",
+            backend="filesystem",
+            path=str(path),
+            destination=str(destination),
+        )
         return destination
 
     def raise_corrupt(
@@ -203,7 +208,13 @@ class FilesystemRepository:
             existing = await self.load_graph(graph.id)
             graph.revision = existing.revision + 1
         target = await self.write_graph_file(graph_dir, graph)
-        logger.debug("graph_saved", graph_id=graph.id, revision=graph.revision, path=str(target))
+        logger.info(
+            "graph_saved",
+            backend="filesystem",
+            graph_id=graph.id,
+            revision=graph.revision,
+            path=str(target),
+        )
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Create a graph atomically without replacing an existing graph.
@@ -221,7 +232,9 @@ class FilesystemRepository:
         except FileExistsError as exc:
             raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
         await self.write_graph_file(graph_dir, graph)
-        logger.debug("graph_created", graph_id=graph.id, revision=graph.revision)
+        logger.info(
+            "graph_created", backend="filesystem", graph_id=graph.id, revision=graph.revision
+        )
 
     async def save_graph_if_revision(
         self, graph: ProceduralGraph, expected_revision: int
@@ -242,9 +255,11 @@ class FilesystemRepository:
         async with self.graph_lock(graph.id):
             existing = await self.load_graph(graph.id)
             if existing.revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph.id!r} revision changed from {expected_revision} "
-                    f"to {existing.revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="filesystem",
+                    graph_id=graph.id,
+                    expected_revision=expected_revision,
+                    current_revision=existing.revision,
                 )
             updated = graph.model_copy(update={"revision": existing.revision + 1})
             await self.save_graph(updated)
@@ -298,16 +313,24 @@ class FilesystemRepository:
         async with self.graph_lock(graph_id):
             graph = await self.load_graph(graph_id)
             if expected_revision is not None and graph.revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph_id!r} revision changed from {expected_revision} "
-                    f"to {graph.revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="filesystem",
+                    graph_id=graph_id,
+                    expected_revision=expected_revision,
+                    current_revision=graph.revision,
                 )
             snap_dir = self.graph_dir(graph_id) / "snapshots"
             snap_dir.mkdir(parents=True, exist_ok=True)
             dest = snap_dir / f"{tag}.json"
             async with aiofiles.open(dest, "wb") as f:
                 await f.write(graph.model_dump_json(indent=2).encode())
-        logger.debug("graph_snapshotted", graph_id=graph_id, tag=tag, revision=graph.revision)
+        logger.info(
+            "graph_snapshotted",
+            backend="filesystem",
+            graph_id=graph_id,
+            tag=tag,
+            revision=graph.revision,
+        )
 
     async def restore_snapshot(
         self,
@@ -334,9 +357,11 @@ class FilesystemRepository:
         StorageComponent.validate(tag, field="tag")
         current = await self.load_graph(graph_id)
         if expected_revision is not None and current.revision != expected_revision:
-            raise GraphRevisionConflictError(
-                f"graph {graph_id!r} revision changed from {expected_revision} "
-                f"to {current.revision}"
+            raise GraphRevisionConflictError.detected(
+                backend="filesystem",
+                graph_id=graph_id,
+                expected_revision=expected_revision,
+                current_revision=current.revision,
             )
         path = self.graph_dir(graph_id) / "snapshots" / f"{tag}.json"
         if not path.exists():
@@ -345,7 +370,13 @@ class FilesystemRepository:
             snapshot = ProceduralGraph.model_validate_json(await f.read())
         restored = snapshot.model_copy(update={"id": graph_id})
         await self.save_graph(restored)
-        logger.debug("graph_restored", graph_id=graph_id, tag=tag, revision=restored.revision)
+        logger.info(
+            "graph_restored",
+            backend="filesystem",
+            graph_id=graph_id,
+            tag=tag,
+            revision=restored.revision,
+        )
         return await self.load_graph(graph_id)
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
@@ -365,7 +396,7 @@ class FilesystemRepository:
         path = traj_dir / f"{split}.jsonl"
         async with aiofiles.open(path, "a", encoding="utf-8") as f:
             await f.write(trajectory.to_json() + "\n")
-        logger.debug("trajectory_appended", graph_id=graph_id, split=split)
+        logger.debug("trajectory_appended", backend="filesystem", graph_id=graph_id, split=split)
 
     async def read_trajectories(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
         """Yield trajectories for `graph_id` from `split`, oldest first.
@@ -421,6 +452,7 @@ class FilesystemRepository:
             await f.write(json.dumps(record) + "\n")
         logger.debug(
             "evolution_event_appended",
+            backend="filesystem",
             graph_id=event.graph_id,
             round_index=event.round_index,
             outcome=event.outcome,

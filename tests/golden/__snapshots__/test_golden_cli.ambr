@@ -37,6 +37,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
+        <timestamp> [info     ] graph_saved                    [methodos.storage.sqlite] backend=sqlite graph_id=kept revision=0
         created graph 'kept'
   
       ''',
@@ -46,7 +47,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
-        <timestamp> [info     ] created verified SQLite backup at <tmp>/backup.db [methodos.storage]
+        <timestamp> [info     ] sqlite_backup_created          [methodos.storage.sqlite] path=<tmp>/backup.db
         created verified backup at <tmp>/backup.db
   
       ''',
@@ -56,7 +57,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
-        <timestamp> [info     ] created verified SQLite backup at <tmp>/backup.db [methodos.storage]
+        <timestamp> [info     ] sqlite_backup_created          [methodos.storage.sqlite] path=<tmp>/backup.db
         created verified backup at <tmp>/backup.db
   
       ''',
@@ -66,7 +67,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
-        <timestamp> [info     ] verified SQLite backup at <tmp>/backup.db [methodos.storage]
+        <timestamp> [info     ] sqlite_backup_verified         [methodos.storage.sqlite] path=<tmp>/backup.db
         verified backup at <tmp>/backup.db
   
       ''',
@@ -82,9 +83,9 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
-        <timestamp> [info     ] verified SQLite backup at <tmp>/backup.db [methodos.storage]
-        <timestamp> [info     ] verified SQLite backup at <tmp>/restored/methodos.db [methodos.storage]
-        <timestamp> [info     ] restored verified SQLite backup <tmp>/backup.db to <tmp>/restored/methodos.db [methodos.storage]
+        <timestamp> [info     ] sqlite_backup_verified         [methodos.storage.sqlite] path=<tmp>/backup.db
+        <timestamp> [info     ] sqlite_backup_verified         [methodos.storage.sqlite] path=<tmp>/restored/methodos.db
+        <timestamp> [info     ] sqlite_backup_restored         [methodos.storage.sqlite] path=<tmp>/restored/methodos.db source=<tmp>/backup.db
         restored verified backup to <tmp>/restored/methodos.db
   
       ''',
@@ -118,6 +119,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
+        <timestamp> [info     ] graph_saved                    [methodos.storage.filesystem] backend=filesystem graph_id=empty path=<tmp>/graphs/empty/graph.json revision=0
         created graph 'empty'
   
       ''',
@@ -141,6 +143,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
+        <timestamp> [info     ] graph_saved                    [methodos.storage.filesystem] backend=filesystem graph_id=imported path=<tmp>/graphs/imported/graph.json revision=0
         created graph 'imported'
   
       ''',
@@ -196,6 +199,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
+        <timestamp> [info     ] graph_saved                    [methodos.storage.sqlite] backend=sqlite graph_id=empty revision=0
         created graph 'empty'
   
       ''',
@@ -219,6 +223,7 @@
       'exception': None,
       'exit_code': 0,
       'output': '''
+        <timestamp> [info     ] graph_saved                    [methodos.storage.sqlite] backend=sqlite graph_id=imported revision=0
         created graph 'imported'
   
       ''',

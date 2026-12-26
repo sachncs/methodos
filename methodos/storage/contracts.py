@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
+import structlog
+
 from methodos.domain.schema import ProceduralGraph
 
 __all__ = [
@@ -35,6 +37,9 @@ __all__ = [
     "Task",
     "Trajectory",
 ]
+
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +152,37 @@ class GraphAlreadyExistsError(RuntimeError):
 
 class GraphRevisionConflictError(RuntimeError):
     """Raised when a compare-and-swap graph update sees a stale revision."""
+
+    @classmethod
+    def detected(
+        cls,
+        *,
+        backend: str,
+        graph_id: str,
+        expected_revision: int,
+        current_revision: int,
+    ) -> GraphRevisionConflictError:
+        """Log a lost compare-and-swap race and return the error to raise.
+
+        Args:
+            backend: Storage backend that detected the conflict.
+            graph_id: Identifier of the graph.
+            expected_revision: Revision the caller last read.
+            current_revision: Revision actually stored.
+
+        Returns:
+            The error describing the conflict.
+        """
+        logger.warning(
+            "graph_revision_conflict",
+            backend=backend,
+            graph_id=graph_id,
+            expected_revision=expected_revision,
+            current_revision=current_revision,
+        )
+        return cls(
+            f"graph {graph_id!r} revision changed from {expected_revision} to {current_revision}"
+        )
 
 
 class CorruptRecordError(RuntimeError):

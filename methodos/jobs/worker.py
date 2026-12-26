@@ -128,6 +128,7 @@ class EvolutionJobWorker:
         """Refresh worker liveness until cancelled while a non-leased job runs."""
         while True:
             self.last_heartbeat = time.time()
+            logger.debug("evolution_worker_heartbeat", heartbeat=self.last_heartbeat)
             await asyncio.sleep(1.0)
 
     async def execute_with_lease(self, job: EvolutionJob) -> None:
@@ -189,6 +190,12 @@ class EvolutionJobWorker:
         job = await self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return False
+        logger.info(
+            "evolution_job_started",
+            job_id=job.job_id,
+            graph_id=job.graph_id,
+            attempt_count=job.attempt_count,
+        )
         try:
             await self.execute_with_lease(job)
         except asyncio.CancelledError:

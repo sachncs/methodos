@@ -44,9 +44,6 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
-# Operator-facing backup messages keep their historical logger name and text:
-# the CLI golden snapshots pin them.
-backup_logger = structlog.get_logger("methodos.storage")
 
 SQLITE_MIGRATIONS = MigrationRunner((Migration(version=1, statements=()),))
 SQLITE_SCHEMA_VERSION: int = SQLITE_MIGRATIONS.latest_version
@@ -239,7 +236,13 @@ class SQLiteRepository:
                 )
         retry_after = max(1, math.ceil(window_started + 60 - now))
         allowed = request_count <= limit
-        logger.debug("rate_limit_consumed", key=key, request_count=request_count, allowed=allowed)
+        logger.debug(
+            "rate_limit_consumed",
+            backend="sqlite",
+            key=key,
+            request_count=request_count,
+            allowed=allowed,
+        )
         return allowed, retry_after
 
     async def backup_to(self, destination: Path) -> None:
@@ -260,7 +263,7 @@ class SQLiteRepository:
         )
         os.close(fd)
         await asyncio.to_thread(self.backup_to_sync, Path(temporary_path), target)
-        backup_logger.info(f"created verified SQLite backup at {target}")
+        logger.info("sqlite_backup_created", path=str(target))
 
     def backup_to_sync(self, temporary: Path, target: Path) -> None:
         """Copy the database into `temporary`, check it and publish it as `target`.
@@ -299,7 +302,7 @@ class SQLiteRepository:
         if not path.is_file():
             raise FileNotFoundError(f"backup database not found: {path}")
         await asyncio.to_thread(self.verify_backup_sync, path)
-        backup_logger.info(f"verified SQLite backup at {path}")
+        logger.info("sqlite_backup_verified", path=str(path))
 
     @staticmethod
     def verify_backup_sync(path: Path) -> None:
@@ -369,7 +372,7 @@ class SQLiteRepository:
         except FileExistsError as exc:
             raise FileExistsError(f"restore destination already exists: {target}") from exc
         await self.verify_backup(target)
-        backup_logger.info(f"restored verified SQLite backup {source_path} to {target}")
+        logger.info("sqlite_backup_restored", source=str(source_path), path=str(target))
 
     @staticmethod
     def restore_backup_sync(source: Path, temporary: Path, target: Path) -> None:
@@ -447,7 +450,7 @@ class SQLiteRepository:
             graph: Graph to store; its `revision` is updated in place.
         """
         await asyncio.to_thread(self.save_graph_sync, graph)
-        logger.debug("graph_saved", graph_id=graph.id, revision=graph.revision)
+        logger.info("graph_saved", backend="sqlite", graph_id=graph.id, revision=graph.revision)
 
     def save_graph_sync(self, graph: ProceduralGraph) -> None:
         """Insert or update one graph inside an immediate transaction.
@@ -492,7 +495,7 @@ class SQLiteRepository:
         updated = await asyncio.to_thread(
             self.save_graph_if_revision_sync, graph, expected_revision
         )
-        logger.debug("graph_saved", graph_id=updated.id, revision=updated.revision)
+        logger.info("graph_saved", backend="sqlite", graph_id=updated.id, revision=updated.revision)
         return updated
 
     def save_graph_if_revision_sync(
@@ -517,9 +520,11 @@ class SQLiteRepository:
                 raise FileNotFoundError(f"graph {graph.id!r} not found")
             current = ProceduralGraph.model_validate_json(row[0])
             if current.revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph.id!r} revision changed from {expected_revision} "
-                    f"to {current.revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="sqlite",
+                    graph_id=graph.id,
+                    expected_revision=expected_revision,
+                    current_revision=current.revision,
                 )
             updated = graph.model_copy(update={"revision": current.revision + 1})
             conn.execute(
@@ -543,7 +548,7 @@ class SQLiteRepository:
             GraphAlreadyExistsError: If the id is taken.
         """
         await asyncio.to_thread(self.create_graph_sync, graph)
-        logger.debug("graph_created", graph_id=graph.id, revision=graph.revision)
+        logger.info("graph_created", backend="sqlite", graph_id=graph.id, revision=graph.revision)
 
     def create_graph_sync(self, graph: ProceduralGraph) -> None:
         """Insert one graph row inside an immediate transaction.
@@ -611,7 +616,7 @@ class SQLiteRepository:
         """
         StorageComponent.validate(tag, field="tag")
         await asyncio.to_thread(self.write_snapshot_sync, graph_id, tag, expected_revision)
-        logger.debug("graph_snapshotted", graph_id=graph_id, tag=tag)
+        logger.info("graph_snapshotted", backend="sqlite", graph_id=graph_id, tag=tag)
 
     def write_snapshot_sync(self, graph_id: str, tag: str, expected_revision: int | None) -> None:
         """Copy the current graph body into `snapshots` atomically.
@@ -633,9 +638,11 @@ class SQLiteRepository:
             if expected_revision is not None:
                 current = ProceduralGraph.model_validate_json(body)
                 if current.revision != expected_revision:
-                    raise GraphRevisionConflictError(
-                        f"graph {graph_id!r} revision changed from {expected_revision} "
-                        f"to {current.revision}"
+                    raise GraphRevisionConflictError.detected(
+                        backend="sqlite",
+                        graph_id=graph_id,
+                        expected_revision=expected_revision,
+                        current_revision=current.revision,
                     )
             conn.execute(
                 "INSERT OR REPLACE INTO snapshots (graph_id, tag, body, ts) VALUES (?, ?, ?, ?)",
@@ -668,7 +675,13 @@ class SQLiteRepository:
         restored = await asyncio.to_thread(
             self.restore_snapshot_sync, graph_id, tag, expected_revision
         )
-        logger.debug("graph_restored", graph_id=graph_id, tag=tag, revision=restored.revision)
+        logger.info(
+            "graph_restored",
+            backend="sqlite",
+            graph_id=graph_id,
+            tag=tag,
+            revision=restored.revision,
+        )
         return restored
 
     def restore_snapshot_sync(
@@ -696,9 +709,11 @@ class SQLiteRepository:
                 raise FileNotFoundError(f"graph {graph_id!r} not found")
             current_revision = ProceduralGraph.model_validate_json(current_row[0]).revision
             if expected_revision is not None and current_revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph_id!r} revision changed from {expected_revision} "
-                    f"to {current_revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="sqlite",
+                    graph_id=graph_id,
+                    expected_revision=expected_revision,
+                    current_revision=current_revision,
                 )
             snapshot_row = conn.execute(
                 "SELECT body FROM snapshots WHERE graph_id = ? AND tag = ?",
@@ -730,7 +745,7 @@ class SQLiteRepository:
             trajectory: Trajectory to append.
         """
         await asyncio.to_thread(self.append_trajectory_sync, graph_id, split, trajectory)
-        logger.debug("trajectory_appended", graph_id=graph_id, split=split)
+        logger.debug("trajectory_appended", backend="sqlite", graph_id=graph_id, split=split)
 
     def append_trajectory_sync(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Insert one trajectory row.
@@ -786,6 +801,7 @@ class SQLiteRepository:
         await asyncio.to_thread(self.append_evolution_event_sync, event)
         logger.debug(
             "evolution_event_appended",
+            backend="sqlite",
             graph_id=event.graph_id,
             round_index=event.round_index,
             outcome=event.outcome,

@@ -155,7 +155,13 @@ class PostgresRepository:
         request_count = int(row["request_count"])
         retry_after = max(1, math.ceil(window_started + 60 - now))
         allowed = request_count <= limit
-        logger.debug("rate_limit_consumed", key=key, request_count=request_count, allowed=allowed)
+        logger.debug(
+            "rate_limit_consumed",
+            backend="postgres",
+            key=key,
+            request_count=request_count,
+            allowed=allowed,
+        )
         return allowed, retry_after
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
@@ -200,7 +206,7 @@ class PostgresRepository:
                 graph.model_dump_json(),
                 time.time(),
             )
-        logger.debug("graph_saved", graph_id=graph.id, revision=graph.revision)
+        logger.info("graph_saved", backend="postgres", graph_id=graph.id, revision=graph.revision)
 
     async def save_graph_if_revision(
         self, graph: ProceduralGraph, expected_revision: int
@@ -227,8 +233,11 @@ class PostgresRepository:
                 raise FileNotFoundError(f"graph {graph.id!r} not found")
             revision = int(current["revision"])
             if revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph.id!r} revision changed from {expected_revision} to {revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="postgres",
+                    graph_id=graph.id,
+                    expected_revision=expected_revision,
+                    current_revision=revision,
                 )
             updated = graph.model_copy(update={"revision": revision + 1})
             await conn.execute(
@@ -239,7 +248,9 @@ class PostgresRepository:
                 time.time(),
                 graph.id,
             )
-        logger.debug("graph_saved", graph_id=updated.id, revision=updated.revision)
+        logger.info(
+            "graph_saved", backend="postgres", graph_id=updated.id, revision=updated.revision
+        )
         return updated
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
@@ -264,7 +275,7 @@ class PostgresRepository:
                 )
         except ASYNCPG.load().exceptions.UniqueViolationError as exc:
             raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists") from exc
-        logger.debug("graph_created", graph_id=graph.id, revision=graph.revision)
+        logger.info("graph_created", backend="postgres", graph_id=graph.id, revision=graph.revision)
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of the current graph.
@@ -320,8 +331,11 @@ class PostgresRepository:
                 raise FileNotFoundError(f"graph {graph_id!r} not found")
             revision = int(row["revision"])
             if expected_revision is not None and revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph_id!r} revision changed from {expected_revision} to {revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="postgres",
+                    graph_id=graph_id,
+                    expected_revision=expected_revision,
+                    current_revision=revision,
                 )
             await conn.execute(
                 """INSERT INTO methodos_snapshots (graph_id, tag, body, ts) VALUES ($1, $2, $3, $4)
@@ -331,7 +345,9 @@ class PostgresRepository:
                 row["body"],
                 time.time(),
             )
-        logger.debug("graph_snapshotted", graph_id=graph_id, tag=tag, revision=revision)
+        logger.info(
+            "graph_snapshotted", backend="postgres", graph_id=graph_id, tag=tag, revision=revision
+        )
 
     async def restore_snapshot(
         self,
@@ -365,9 +381,11 @@ class PostgresRepository:
                 raise FileNotFoundError(f"graph {graph_id!r} not found")
             current_revision = int(current["revision"])
             if expected_revision is not None and current_revision != expected_revision:
-                raise GraphRevisionConflictError(
-                    f"graph {graph_id!r} revision changed from {expected_revision} "
-                    f"to {current_revision}"
+                raise GraphRevisionConflictError.detected(
+                    backend="postgres",
+                    graph_id=graph_id,
+                    expected_revision=expected_revision,
+                    current_revision=current_revision,
                 )
             body = await conn.fetchval(
                 "SELECT body FROM methodos_snapshots WHERE graph_id = $1 AND tag = $2",
@@ -388,7 +406,13 @@ class PostgresRepository:
                 time.time(),
                 graph_id,
             )
-        logger.debug("graph_restored", graph_id=graph_id, tag=tag, revision=restored.revision)
+        logger.info(
+            "graph_restored",
+            backend="postgres",
+            graph_id=graph_id,
+            tag=tag,
+            revision=restored.revision,
+        )
         return restored
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
@@ -414,7 +438,7 @@ class PostgresRepository:
                 body,
                 time.time(),
             )
-        logger.debug("trajectory_appended", graph_id=graph_id, split=split)
+        logger.debug("trajectory_appended", backend="postgres", graph_id=graph_id, split=split)
 
     async def append_evolution_event(self, event: EvolutionEvent) -> None:
         """Append an immutable evolution decision.
@@ -438,6 +462,7 @@ class PostgresRepository:
             )
         logger.debug(
             "evolution_event_appended",
+            backend="postgres",
             graph_id=event.graph_id,
             round_index=event.round_index,
             outcome=event.outcome,
