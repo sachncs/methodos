@@ -47,6 +47,13 @@ class TestSqliteDatabase:
             assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
             assert isinstance(connection.execute("SELECT 1 AS one").fetchone(), sqlite3.Row)
 
+    def test_connect_closes_the_connection_when_the_block_exits(self, tmp_path: Path) -> None:
+        database = SqliteDatabase(tmp_path / "x.db")
+        with database.connect() as connection:
+            connection.execute("SELECT 1")
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+
     def test_apply_schema_adds_missing_columns_once(self, tmp_path: Path) -> None:
         database = SqliteDatabase(tmp_path / "x.db")
         database.apply_schema(["CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)"])

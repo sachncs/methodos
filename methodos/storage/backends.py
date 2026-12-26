@@ -103,17 +103,27 @@ class SqliteDatabase:
         """Create the parent directory of the database file."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def connect(self) -> sqlite3.Connection:
-        """Open a connection with row access by name and the configured pragmas."""
-        connection = sqlite3.connect(self.path, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        for pragma in (*self.base_pragmas, *self.pragmas):
-            connection.execute(f"PRAGMA {pragma}")
-        if self.extension is not None:
-            connection.enable_load_extension(True)
-            self.extension.load().load(connection)
-            connection.enable_load_extension(False)
-        return connection
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a configured connection that is closed when the block exits.
+
+        The connection runs in autocommit mode, gives row access by name and
+        has the base and configured pragmas and extension applied. Unlike a
+        bare `sqlite3.Connection` used as a context manager, which only
+        commits or rolls back, this always closes the connection.
+
+        Yields:
+            The open connection.
+        """
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as connection:
+            connection.row_factory = sqlite3.Row
+            for pragma in (*self.base_pragmas, *self.pragmas):
+                connection.execute(f"PRAGMA {pragma}")
+            if self.extension is not None:
+                connection.enable_load_extension(True)
+                self.extension.load().load(connection)
+                connection.enable_load_extension(False)
+            yield connection
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -126,7 +136,7 @@ class SqliteDatabase:
         Yields:
             The connection running the transaction.
         """
-        with closing(self.connect()) as connection:
+        with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 yield connection

@@ -17,7 +17,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import AsyncIterator
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from pathlib import Path
 from typing import ClassVar
 
@@ -169,13 +169,13 @@ class SQLiteRepository:
             SqliteDatabase.statements(SQLITE_SCHEMA), migrations=SQLITE_MIGRATIONS
         )
 
-    def connect(self) -> closing[sqlite3.Connection]:
+    def connect(self) -> AbstractContextManager[sqlite3.Connection]:
         """Open a configured connection that is closed when its block exits.
 
         Returns:
             A context manager yielding the connection.
         """
-        return closing(self.database.connect())
+        return self.database.connect()
 
     async def initialize(self) -> None:
         """Do nothing: the schema is applied on construction."""
