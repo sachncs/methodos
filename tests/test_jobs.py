@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from methodos.jobs import (
     EvolutionJob,
+    EvolutionJobCounts,
     EvolutionJobWorker,
     JobIdempotencyConflictError,
     JobLeaseLostError,
@@ -92,6 +94,23 @@ class FlakyRenewalStore(SQLiteEvolutionJobStore):
         if self.renewal_calls <= self.failures:
             raise sqlite3.OperationalError("database is locked")
         return await super().renew_lease(job_id, lease_token, lease_seconds=lease_seconds)
+
+
+class BlockingClaimStore(SQLiteEvolutionJobStore):
+    """Store whose claim transaction waits until the test releases it."""
+
+    def __init__(self, database_path: Path, *, error: Exception | None = None) -> None:
+        super().__init__(database_path)
+        self.error = error
+        self.claim_started = threading.Event()
+        self.claim_released = threading.Event()
+
+    def claim_next_sync(self, lease_seconds: float) -> EvolutionJob | None:
+        self.claim_started.set()
+        self.claim_released.wait(5)
+        if self.error is not None:
+            raise self.error
+        return super().claim_next_sync(lease_seconds)
 
 
 class UnavailableReleaseStore(SQLiteEvolutionJobStore):
@@ -504,6 +523,45 @@ class TestEvolutionJobWorker(JobStoreFixtures):
         completed = await store.get(job.job_id)
         assert completed is not None
         assert completed.status == "succeeded"
+
+    async def test_cancellation_during_claim_requeues_the_claimed_job(self, tmp_path: Path) -> None:
+        store = BlockingClaimStore(tmp_path / "jobs.db")
+        job = await store.create_or_get(graph_id="graph-claim", k_rounds=1, idempotency_key=None)
+        executor = RecordingExecutor()
+        running = asyncio.create_task(EvolutionJobWorker(store, executor).run_once())
+        assert await asyncio.to_thread(store.claim_started.wait, 5)
+        running.cancel()
+        store.claim_released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        await asyncio.sleep(0.1)
+        released = await store.get(job.job_id)
+        assert released is not None
+        assert (released.status, released.lease_token) == ("queued", None)
+        assert executor.executed == []
+
+    async def test_cancellation_during_a_failing_claim_still_cancels(self, tmp_path: Path) -> None:
+        store = BlockingClaimStore(tmp_path / "jobs.db", error=OSError("database outage"))
+        job = await store.create_or_get(graph_id="graph-claim", k_rounds=1, idempotency_key=None)
+        running = asyncio.create_task(EvolutionJobWorker(store, RecordingExecutor()).run_once())
+        assert await asyncio.to_thread(store.claim_started.wait, 5)
+        running.cancel()
+        store.claim_released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        untouched = await store.get(job.job_id)
+        assert untouched is not None
+        assert untouched.status == "queued"
+
+    async def test_cancellation_during_an_empty_claim_still_cancels(self, tmp_path: Path) -> None:
+        store = BlockingClaimStore(tmp_path / "jobs.db")
+        running = asyncio.create_task(EvolutionJobWorker(store, RecordingExecutor()).run_once())
+        assert await asyncio.to_thread(store.claim_started.wait, 5)
+        running.cancel()
+        store.claim_released.set()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        assert await store.counts() == EvolutionJobCounts(queued=0, running=0, failed=0)
 
     async def test_worker_cancellation_fails_the_job_after_the_last_attempt(
         self,

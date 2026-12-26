@@ -240,7 +240,7 @@ class EvolutionJobWorker:
             asyncio.CancelledError: If the worker is cancelled mid-execution.
         """
         await self.store.recover_expired(max_attempts=self.max_attempts)
-        job = await self.store.claim_next(lease_seconds=self.lease_seconds)
+        job = await self.claim()
         if job is None:
             return False
         with (
@@ -255,6 +255,41 @@ class EvolutionJobWorker:
             outcome = await self.process(job)
             span.set_attribute("methodos.outcome", outcome)
         return True
+
+    async def claim(self) -> EvolutionJob | None:
+        """Claim the next queued job without orphaning it on cancellation.
+
+        The store call is shielded: a claim transaction already in flight
+        (for example in a worker thread) commits even when the awaiting task
+        is cancelled. On cancellation the worker waits for the claim to
+        settle and hands any claimed job straight back before re-raising.
+
+        Returns:
+            The claimed job, or `None` when the queue is empty.
+
+        Raises:
+            asyncio.CancelledError: If the worker is cancelled while claiming.
+        """
+        claiming = asyncio.ensure_future(self.store.claim_next(lease_seconds=self.lease_seconds))
+        try:
+            return await asyncio.shield(claiming)
+        except asyncio.CancelledError:
+            await self.release_abandoned_claim(claiming)
+            raise
+
+    async def release_abandoned_claim(self, claiming: asyncio.Future[EvolutionJob | None]) -> None:
+        """Wait for an interrupted claim to settle and release what it claimed.
+
+        Args:
+            claiming: The shielded claim that the cancelled worker abandoned.
+        """
+        try:
+            job = await claiming
+        except Exception:
+            logger.exception("evolution_job_abandoned_claim_failed")
+            return
+        if job is not None:
+            await self.release_after_cancellation(job)
 
     async def process(self, job: EvolutionJob) -> str:
         """Execute a claimed job and persist its outcome.
