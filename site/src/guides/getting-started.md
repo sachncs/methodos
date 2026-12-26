@@ -1,28 +1,34 @@
 # Getting started
 
-Install methodos, describe a procedure as a graph, and wrap the agent you
-already have with `PGAdapter`. This guide follows the example in the
-project README.
+This guide installs methodos, describes a procedure as a graph, wraps an agent
+with `PGAdapter`, stores the graph, evolves it with `EvolutionEngine`, and
+then serves it over REST and the command line.
+
+The Python snippets build on each other, so run them in order in one
+session. CI runs every snippet on this page with a scripted stand-in for the
+LLM provider (`scripts/doc_reference_check.py`), so they match the current API.
+To run them yourself you need a provider API key.
 
 ## Requirements
 
 - Python 3.12 or newer.
-- An API key for the model you pass to `LiteLLMClient` (the client is backed by
+- An API key for the model you give `LiteLLMClient`. The client uses
   [litellm](https://github.com/BerriAI/litellm), so any provider litellm
-  supports works).
+  supports works: set `OPENAI_API_KEY` for `gpt-4o-mini`, `ANTHROPIC_API_KEY`
+  for `anthropic/...` models, and so on.
 
 ## Install
 
-methodos is not published on PyPI yet. Install it from GitHub:
+methodos is not on PyPI. Install it from GitHub:
 
 ```bash
 pip install "git+https://github.com/sachncs/methodos"
 ```
 
-Optional extras add capabilities on top of the SQLite-backed core:
-`postgres` (asyncpg, for horizontally scaled service deployments), `vec`
-(sqlite-vec, fuzzy graph matching) and `eval` (datasets, pandas and tiktoken
-for the HotpotQA harness).
+Extras add optional backends to the SQLite-based core: `postgres` (asyncpg,
+for several service replicas), `vec` (sqlite-vec, vector node matching) and
+`eval` (datasets, pandas and tiktoken for the HotpotQA harness, which runs
+from a source checkout).
 
 ```bash
 pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos"
@@ -30,39 +36,29 @@ pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos"
 
 ## Describe a procedure
 
-A `ProceduralGraph` is a set of action nodes joined by edges. Each edge
-carries an `Attribute` with a *condition* (when the transition applies),
-*guidance* (how to do it well) and *pitfalls* (what to avoid).
+A `ProceduralGraph` is a set of action nodes joined by edges. Each edge has an
+`Attribute` with a *condition* (when the transition applies), *guidance* (how
+to do it well) and *pitfalls* (what to avoid). A `None` condition marks an
+unconditional transition.
 
 ```python
 from methodos import Attribute, Edge, Node, ProceduralGraph, Relation
 
 graph = ProceduralGraph(
-    id="example",
+    id="qa",
     nodes={
-        "start": Node(id="start"),
-        "search": Node(id="search", description="search Wikipedia"),
-        "answer": Node(id="answer"),
+        "search": Node(id="search", description="search Wikipedia for evidence"),
+        "answer": Node(id="answer", description="give the final answer"),
     },
     edges=[
-        Edge(
-            src="start",
-            dst="search",
-            relation=Relation.LEADS_TO,
-            attribute=Attribute(
-                condition="need information",
-                guidance="call search with focused query",
-                pitfalls="don't search with the full question",
-            ),
-        ),
         Edge(
             src="search",
             dst="answer",
             relation=Relation.LEADS_TO,
             attribute=Attribute(
-                condition="have enough info",
-                guidance="synthesize a concise answer",
-                pitfalls="don't repeat observations",
+                condition="the evidence answers the question",
+                guidance="answer in a few words, using the evidence",
+                pitfalls="do not repeat the whole observation",
             ),
         ),
     ],
@@ -70,11 +66,17 @@ graph = ProceduralGraph(
 )
 ```
 
+Invalid graphs fail when they are built: an edge to a missing node, a
+self-loop, or a terminal that is not a node raises a Pydantic
+`ValidationError`.
+
 ## Wrap your solver
 
-Any object with an `async def step(state) -> str` method satisfies the
-`Solver` protocol. `PGAdapter` puts the procedural guidance in
-`state.context` before it calls your solver.
+Any object with an `async def step(self, state) -> str` method satisfies the
+`Solver` protocol. On each step `PGAdapter` finds the node that matches the
+last action, takes its neighbourhood (2 hops by default), asks the LLM to turn
+that subgraph into a short guidance paragraph, and puts the paragraph in
+`state.context` before calling your solver.
 
 ```python
 import asyncio
@@ -82,53 +84,156 @@ import asyncio
 from methodos import AgentState, LiteLLMClient, PGAdapter
 
 
-class MySolver:
+class TwoStepSolver:
+    """Searches once, then answers.
+
+    A real solver puts state.context (the procedural guidance) into its own
+    LLM prompt and returns the action that model chooses.
+    """
+
     async def step(self, state: AgentState) -> str:
-        # Use state.context (the procedural guidance) in your LLM prompt.
-        return "search"
+        return "answer" if state.trajectory else "search"
 
 
-async def main() -> None:
-    adapter = PGAdapter(
-        solver=MySolver(),
-        graph=graph,
-        llm=LiteLLMClient(model="gpt-4o-mini"),
-    )
-    trajectory: list[tuple[str, str]] = []
-    for _ in range(3):
-        action = await adapter.step(
-            query="What is the capital of France?",
-            trajectory=trajectory,
-        )
-        trajectory.append((action, "(host provides observation)"))
+llm = LiteLLMClient(model="gpt-4o-mini")
+adapter = PGAdapter(solver=TwoStepSolver(), graph=graph, llm=llm)
 
-
-asyncio.run(main())
+query = "Which country is Paris the capital of?"
+trajectory: list[tuple[str, str]] = []
+action = asyncio.run(adapter.step(query=query, trajectory=trajectory))
+trajectory.append((action, "Paris is the capital and largest city of France."))
+action = asyncio.run(adapter.step(query=query, trajectory=trajectory))
+print(action, adapter.cache.hits, adapter.cache.misses)
 ```
 
-## What happens on each step
+The host runs the action and records the observation. The guidance cache is
+keyed on the graph id, the query, the last action and the recent trajectory
+window (`trajectory_window=3` by default).
 
-1. The agent's last action is matched to a node.
-2. The adapter extracts that node's neighbourhood (2 hops by default,
-   `guidance_hops=2`).
-3. An LLM turns the subgraph into a short guidance paragraph, cached on
-   `(graph.id, last_action, last_obs)`.
-4. The paragraph is injected into `AgentState.context` and your solver runs.
+## Store the graph
 
-Improving the graph happens offline, in a separate evolution loop; see
-[Architecture](architecture.md) and [Paper mapping](paper-mapping.md).
+`StorageSettings` picks a backend from `PGRAPH_*` variables: `PGRAPH_BACKEND`
+(`sqlite` by default, or `filesystem` or `postgres`), `PGRAPH_HOME` (default
+`~/.methodos`) and `PGRAPH_POSTGRES_DSN`. `from_env()` reads `os.environ`; you
+can also pass a mapping, as here:
+
+```python
+from methodos import StorageSettings
+
+repo = StorageSettings.from_env(
+    {"PGRAPH_BACKEND": "sqlite", "PGRAPH_HOME": "methodos-data"}
+).open()
+asyncio.run(repo.save_graph(graph))
+stored = asyncio.run(repo.load_graph("qa"))
+print(sorted(stored.nodes), stored.revision)
+```
+
+Every save increases `revision`. `save_graph_if_revision` writes only if the
+stored revision still matches, so concurrent writers cannot overwrite each
+other.
+
+## Evolve the graph
+
+`EvolutionEngine` runs the paper's Algorithm 1. Each round it runs the agent
+on training tasks, asks a refiner LLM for edits, checks the candidate graph's
+structure, and keeps it only if its mean validation score is at least the
+current one. An `ActionExecutor` connects the agent's actions to your
+environment. Returning `RolloutRunner.TERMINATE_SUCCESS` ends a rollout as a
+success.
+
+```python
+from methodos import EvolutionEngine, Task
+from methodos.evolution import RolloutRunner
+
+
+class QaEnvironment:
+    """Ends the rollout as a success when the agent answers."""
+
+    async def execute(self, action: str) -> str:
+        if action == "answer":
+            return RolloutRunner.TERMINATE_SUCCESS
+        return "Paris is the capital and largest city of France."
+
+
+engine = EvolutionEngine(
+    llm=llm,
+    repo=repo,
+    train_tasks=[Task(query="Which country is Paris the capital of?", expected="France")],
+    val_tasks=[Task(query="Which country is Rome the capital of?", expected="Italy")],
+    solver=TwoStepSolver(),
+    action_executor=QaEnvironment(),
+    k_rounds=2,
+)
+evolved = asyncio.run(engine.run(stored))
+print(sorted(evolved.nodes), evolved.revision)
+```
+
+The engine stores every round as an `EvolutionEvent` and saves the final graph
+with a revision check. Useful options:
+
+- `gate=PairedBootstrapGate()` (from `methodos.evolution`): accept only a
+  statistically supported improvement instead of the paper's `>=` rule.
+- `scorer=...`: a `TaskScorer` for fractional scores such as token F1.
+- `train_batch_size=S`: use sequential strides of `S` training tasks per
+  round, as in the paper.
+- `allow_cycles=True`: keep cycles instead of removing cycle-closing edges.
+
+## Serve over REST
+
+The service reads the same `PGRAPH_*` variables plus `METHODOS_*` settings
+(see [Deployment](deployment.md)). Start it with uvicorn or the CLI:
+
+```bash
+export OPENAI_API_KEY=...          # the service's default model is gpt-4o-mini
+uvicorn methodos.service:app --host 127.0.0.1 --port 8000
+curl -s http://127.0.0.1:8000/health
+```
+
+Importing `methodos.service` builds the module-level `app` from the
+environment and fails at import time if the configuration is unsafe, for
+example `METHODOS_ENV=production` without API keys. To embed the service or
+test it, build the app yourself with `ApiApplication`:
+
+```python
+from fastapi.testclient import TestClient
+
+from methodos.service import ApiApplication, ServiceSettings
+
+app = ApiApplication(repo=repo, llm=llm, settings=ServiceSettings()).build()
+with TestClient(app) as client:
+    print(client.get("/v1/graphs/qa").json()["revision"])
+    response = client.post(
+        "/v1/graphs/qa/guidance",
+        json={"query": "Which country is Rome the capital of?", "trajectory": [["search", "..."]]},
+    )
+    print(response.status_code, response.json()["guidance"])
+```
+
+[API reference](api.md) lists every endpoint.
 
 ## Command line
 
+The `methodos` command uses the same storage settings:
+
 ```bash
-methodos init      # create a default graph
-methodos inspect   # graph summary
-methodos serve     # FastAPI on 127.0.0.1:8000
-methodos replay    # print recent trajectories
+methodos init --graph-id qa                 # create an empty graph
+methodos init --graph-id qa --from-path graph.json   # or import one from JSON
+methodos inspect --graph-id qa              # print a summary
+methodos replay --graph-id qa --split train # print recorded trajectories
+methodos backup ./backups/methodos.db       # online SQLite backup
+methodos verify-backup ./backups/methodos.db
+methodos serve --host 127.0.0.1 --port 8000 # run the REST service
 ```
+
+Add `-v` before the command for debug logs, or set `METHODOS_LOG_LEVEL` and
+`METHODOS_LOG_FORMAT=json`. `methodos evolve` checks task files and then points
+you to the Python API above. `methodos eval --benchmark hotpotqa` runs the
+HotpotQA harness from a source checkout with the `eval` extra (see
+[Evaluation](evaluation.md)).
 
 ## Next steps
 
-- [API reference](api.md) — every public symbol.
-- [Evaluation](evaluation.md) — run the paired with/without-graph HotpotQA harness.
-- [Deployment](deployment.md) — Docker, environment variables and the production checklist.
+- [Architecture](architecture.md): how the packages fit together.
+- [API reference](api.md): every public name and endpoint.
+- [Paper mapping](paper-mapping.md): equations and Algorithm 1 lines in the code.
+- [Deployment](deployment.md): Docker, environment variables and the production checklist.
