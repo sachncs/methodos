@@ -55,24 +55,26 @@ class GraphEditMachine(RuleBasedStateMachine):
 
     def __init__(self) -> None:
         super().__init__()
+        self.edges: list[EdgeKey] = [
+            ("n0", "n1", Relation.LEADS_TO, Attribute(guidance="go", pitfalls="none")),
+            (
+                "n1",
+                "n2",
+                Relation.REQUIRES,
+                Attribute(condition="on error", guidance="retry", pitfalls="looping"),
+            ),
+        ]
+        self.nodes: set[str] = {"n0", "n1", "n2"}
+        self.terminals: set[str] = {"n2"}
         self.graph = ProceduralGraph(
             id="machine",
-            nodes={"n0": Node(id="n0"), "n1": Node(id="n1")},
+            nodes={node_id: Node(id=node_id) for node_id in sorted(self.nodes)},
             edges=[
-                Edge(
-                    src="n0",
-                    dst="n1",
-                    relation=Relation.LEADS_TO,
-                    attribute=Attribute(guidance="go", pitfalls="none"),
-                )
+                Edge(src=src, dst=dst, relation=relation, attribute=attribute)
+                for src, dst, relation, attribute in self.edges
             ],
-            terminal_ids={"n1"},
+            terminal_ids=set(self.terminals),
         )
-        self.nodes: set[str] = {"n0", "n1"}
-        self.terminals: set[str] = {"n1"}
-        self.edges: list[EdgeKey] = [
-            ("n0", "n1", Relation.LEADS_TO, Attribute(guidance="go", pitfalls="none"))
-        ]
 
     def submit(self, edit: Edit, *, valid: bool) -> None:
         """Round-trip `edit` through JSON, apply it and check failure atomicity.
@@ -132,6 +134,20 @@ class GraphEditMachine(RuleBasedStateMachine):
             (key[0], key[1], key[2], attribute) if key[:3] == (src, dst, relation) else key
             for key in self.edges
         ]
+
+    @rule(data=st.data(), attribute=ATTRIBUTES)
+    def update_existing_attr(self, data: st.DataObject, attribute: Attribute) -> None:
+        if not self.edges:
+            return
+        src, dst, relation, _ = data.draw(st.sampled_from(self.edges))
+        self.update_attr(src, dst, relation, attribute)
+
+    @rule(data=st.data())
+    def delete_existing_edge(self, data: st.DataObject) -> None:
+        if not self.edges:
+            return
+        src, dst, _, _ = data.draw(st.sampled_from(self.edges))
+        self.delete_edge(src, dst)
 
     @rule()
     def repair_cycles(self) -> None:

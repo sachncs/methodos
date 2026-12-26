@@ -108,6 +108,23 @@ addopts = [
     "--cov-report=term-missing",
 ]
 
+[tool.mutmut]
+# Mutation testing of the pure core (plan §4: score >= 80% on domain and evolution).
+source_paths = ["methodos"]
+only_mutate = ["methodos/domain/*", "methodos/evolution/*"]
+# Every pytest run happens in a fresh fork, so Hypothesis never sees one test
+# method called from two executors (stats run, then clean run).
+process_isolation = "forkserver"
+pytest_add_cli_args = ["-p", "no:cacheprovider", "--no-cov", "-q"]
+pytest_add_cli_args_test_selection = [
+    "tests/domain",
+    "tests/evolution",
+    "tests/properties/test_graph_edit_machine.py",
+    "tests/properties/test_value_properties.py",
+    "tests/test_evolution.py",
+    "tests/test_gate_simulation.py",
+]
+
 [tool.importlinter]
 root_packages = ["methodos"]
 
