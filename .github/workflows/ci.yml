@@ -87,6 +87,10 @@ jobs:
         working-directory: site
         run: npm run test:e2e
 
+      - name: Enforce Lighthouse budget (median of 3 runs, every category >= 95)
+        working-directory: site
+        run: npm run test:lighthouse
+
       - name: Audit frontend dependencies
         working-directory: site
         run: npm audit --audit-level=high

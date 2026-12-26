@@ -1,53 +1,63 @@
 # methodos · site
 
-Premium product page for [methodos](https://github.com/sachncs/methodos),
-deployed to GitHub Pages.
+Product and documentation site for [methodos](https://github.com/sachncs/methodos),
+deployed to GitHub Pages at `https://sachncs.github.io/methodos/`.
 
-- **Framework:** Astro (static output)
-- **Styling:** Component-scoped CSS with a restrained product design system
-- **Runtime:** Zero client-side JavaScript for the marketing page
-- **Output:** Static site under `dist/`, served from `/methodos/`
+- **Framework:** Astro (static output, base `/methodos/`)
+- **Docs:** rendered from the repository's `../docs/*.md` through a content
+  collection — the Markdown is the single source of truth. The only site-only
+  page is `src/guides/getting-started.md`.
+- **Search:** [Pagefind](https://pagefind.app/), indexed after `astro build`.
+- **Styling:** design tokens in `src/styles/global.css` (light and dark),
+  docs typography in `src/styles/prose.css`, self-hosted Inter and
+  JetBrains Mono via `@fontsource-variable`.
 
 ## Develop
 
 ```bash
 cd site
 npm install
-npm run dev
+npm run dev        # search needs a build: run `npm run build` once first
 ```
 
 ## Build
 
 ```bash
-npm run build
+npm run build      # astro check && astro build && pagefind --site dist
 ```
 
-The production build is emitted to `site/dist/`.
+## Layout
 
-## Public routes
+| Path | Purpose |
+|---|---|
+| `src/content.config.ts` | `docs` (../docs/*.md) and `guides` collections |
+| `src/lib/docs.ts` | titles, groups, link rewriting (`api.md` → `/methodos/docs/api/`), code-block and table post-processing |
+| `src/layouts/` | `BaseLayout` (head, theme, header/footer) and `DocsLayout` (sidebar, TOC, prev/next) |
+| `src/components/` | Header, Footer, SkipLink, ThemeToggle, Search, CodeBlock, Callout, DocsSidebar, TableOfContents, PrevNext, GraphDemo, Results |
+| `src/data/example-graph.json` | example `ProceduralGraph` used by the landing-page demo |
+| `src/pages/sitemap.xml.ts` | sitemap generated from the real routes |
 
-The site keeps product education on standalone web pages; it does not send
-readers to repository Markdown files:
+New Markdown files in `../docs/` appear automatically under “More” in the
+sidebar; add their slug to `DOC_GROUPS` in `src/lib/docs.ts` to place them.
 
-- `/methodos/` — product overview
-- `/methodos/docs/` — documentation hub
-- `/methodos/docs/getting-started/` — first integration
-- `/methodos/docs/api/` — contracts and endpoints
-- `/methodos/docs/production/` — deployment and operations
-- `/methodos/docs/engineering/` — architecture and contribution guidance
-- `/methodos/docs/evaluation/` — evaluation workflow
+### Evaluation results
 
-## Browser smoke tests
+The landing page always shows the paper-reported HotpotQA numbers, labelled as
+such. If `../eval/results/hotpotqa.json` exists at build time it is rendered as
+a reproduction (schema documented in `src/lib/results.ts`); otherwise the page
+says no reproduction has been published.
 
-After building, run the responsive Chromium checks locally:
+## Tests
 
 ```bash
 npx playwright install chromium
-npm run test:e2e
+npm run test:e2e           # smoke, docs, navigation, search, theme, demo, axe, overflow
+npm run test:lighthouse    # Lighthouse CI: perf/a11y/best-practices/SEO >= 0.95 (median of 3)
 ```
+
+Both run against `dist/` served by `test-server.mjs` on port 4325.
 
 ## Deploy
 
 Pushing to `master` triggers `.github/workflows/pages.yml`, which builds
-`site/` and publishes `site/dist/` to GitHub Pages at
-`https://sachncs.github.io/methodos/`.
+`site/` and publishes `site/dist/` to GitHub Pages.

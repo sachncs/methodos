@@ -8,3 +8,6 @@ dist/
 
 # TypeScript
 *.tsbuildinfo
+
+# Lighthouse CI
+.lighthouseci/

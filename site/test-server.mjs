@@ -50,4 +50,4 @@ const server = createServer((request, response) => {
   createReadStream(candidate).pipe(response);
 });
 
-server.listen(port, "127.0.0.1");
+server.listen(port, "127.0.0.1", () => console.log(`listening on http://127.0.0.1:${port}/methodos/`));
