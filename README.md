@@ -11,6 +11,11 @@ questions by exposing a localized subgraph of admissible next procedures.
 An LLM refiner edits the graph offline based on what worked and what
 didn't — implementing paper Algorithm 1.
 
+methodos is an independent implementation of *Procedural Graphs:
+Self-Evolving Execution Structures for LLM Agents* (Lu, Chen, Wu, Arik;
+Google; [arXiv 2609.09153](https://arxiv.org/abs/2609.09153), September 2026).
+See [Citing](#citing) and [docs/paper-mapping.md](docs/paper-mapping.md).
+
 ## At a glance
 
 ```python
@@ -206,6 +211,23 @@ docker compose -f docker/compose.yml up methodos
 - **Highest polymorphism** — `typing.Protocol` everywhere, no ABCs
 - **Minimal abstraction** — Pydantic models for data; classes only for stateful behavior
 - **Highest standards** — `mypy --strict` clean, ≥95% coverage, comprehensive tests
+
+## Citing
+
+If you use methodos in research, cite the paper it implements:
+
+```bibtex
+@misc{lu2026proceduralgraphs,
+  title         = {Procedural Graphs: Self-Evolving Execution Structures for {LLM} Agents},
+  author        = {Lu and Chen and Wu and Arik},
+  year          = {2026},
+  month         = sep,
+  eprint        = {2609.09153},
+  archivePrefix = {arXiv},
+  url           = {https://arxiv.org/abs/2609.09153},
+  note          = {Google}
+}
+```
 
 ## License
 
