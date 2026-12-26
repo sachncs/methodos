@@ -88,7 +88,7 @@ class LLMClient(Protocol):
         budget_scope: str | None = None,
     ) -> str:
         """Return the assistant text for `system` + `user`."""
-        ...  # pragma: no cover
+        ...
 
 
 class LLMError(RuntimeError):
@@ -109,7 +109,7 @@ class AsyncTokenBudget(Protocol):
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
         """Atomically reserve tokens and return estimated input tokens."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -120,7 +120,7 @@ class ScopedAsyncTokenBudget(Protocol):
         self, *, scope: str, system: str, user: str, output_tokens: int
     ) -> int:
         """Atomically reserve tokens for `scope`."""
-        ...  # pragma: no cover
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +371,7 @@ class SQLiteTokenBudget(TokenBudget):
         )
 
 
-def _load_asyncpg() -> Any:  # pragma: no cover - optional dependency
+def _load_asyncpg() -> Any:
     """Load asyncpg only when the Postgres budget is selected."""
     try:
         import asyncpg
@@ -382,7 +382,7 @@ def _load_asyncpg() -> Any:  # pragma: no cover - optional dependency
     return asyncpg
 
 
-class PostgresTokenBudget:  # pragma: no cover - exercised by optional integration tests
+class PostgresTokenBudget:
     """Postgres-backed token budget for horizontally scaled workers."""
 
     def __init__(
@@ -592,18 +592,18 @@ class AsyncCircuitBreaker(Protocol):
 
     async def allow_request_async(self) -> bool:
         """Atomically allow a normal request or one half-open probe."""
-        ...  # pragma: no cover
+        ...
 
     async def record_success_async(self) -> None:
         """Close the circuit after a successful provider call."""
-        ...  # pragma: no cover
+        ...
 
     async def record_failure_async(self) -> None:
         """Record a provider failure and possibly open the circuit."""
-        ...  # pragma: no cover
+        ...
 
 
-class SQLiteCircuitBreaker:  # pragma: no cover - exercised by focused tests
+class SQLiteCircuitBreaker:
     """SQLite-backed circuit breaker with a single half-open probe lease."""
 
     def __init__(
@@ -730,7 +730,7 @@ class SQLiteCircuitBreaker:  # pragma: no cover - exercised by focused tests
             )
 
 
-class PostgresCircuitBreaker:  # pragma: no cover - exercised by optional integration tests
+class PostgresCircuitBreaker:
     """Postgres-backed circuit breaker for horizontally scaled workers."""
 
     def __init__(

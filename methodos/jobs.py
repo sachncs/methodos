@@ -91,15 +91,15 @@ class EvolutionJobStore(Protocol):
         max_active_jobs_per_graph: int | None = None,
     ) -> EvolutionJob:
         """Create a job or return the existing job for an idempotency key."""
-        ...  # pragma: no cover
+        ...
 
     async def get(self, job_id: str) -> EvolutionJob | None:
         """Return a job by id, or `None` when it is unknown."""
-        ...  # pragma: no cover
+        ...
 
     async def claim_next(self, *, lease_seconds: float = 300.0) -> EvolutionJob | None:
         """Atomically claim the oldest queued job with a lease."""
-        ...  # pragma: no cover
+        ...
 
     async def update(
         self,
@@ -110,17 +110,17 @@ class EvolutionJobStore(Protocol):
         lease_token: str | None = None,
     ) -> EvolutionJob:
         """Update status atomically and return the new record."""
-        ...  # pragma: no cover
+        ...
 
     async def renew_lease(
         self, job_id: str, lease_token: str, *, lease_seconds: float
     ) -> EvolutionJob:
         """Extend an owned running-job lease or raise `JobLeaseLostError`."""
-        ...  # pragma: no cover
+        ...
 
     async def counts(self) -> EvolutionJobCounts:
         """Return low-cardinality counts by operational state."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -129,7 +129,7 @@ class EvolutionJobLeaseStore(EvolutionJobStore, Protocol):
 
     async def recover_expired(self, *, max_attempts: int) -> int:
         """Requeue expired jobs or fail them after bounded attempts."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -458,7 +458,7 @@ class SQLiteEvolutionJobStore:
         return await asyncio.to_thread(recover)
 
 
-def _load_asyncpg() -> Any:  # pragma: no cover - covered by optional integration tests
+def _load_asyncpg() -> Any:
     """Load the optional Postgres driver only when this store is used."""
     try:
         import asyncpg
@@ -469,7 +469,7 @@ def _load_asyncpg() -> Any:  # pragma: no cover - covered by optional integratio
     return asyncpg
 
 
-class PostgresEvolutionJobStore:  # pragma: no cover - exercised by optional integration tests
+class PostgresEvolutionJobStore:
     """Postgres-backed job store for horizontally scaled queue runners."""
 
     def __init__(self, *, dsn: str, min_size: int = 1, max_size: int = 10) -> None:

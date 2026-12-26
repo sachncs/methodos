@@ -119,23 +119,23 @@ class Repository(Protocol):
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
         """Load the graph identified by `graph_id`."""
-        ...  # pragma: no cover
+        ...
 
     async def save_graph(self, graph: ProceduralGraph) -> None:
         """Persist `graph`, replacing any existing entry with the same id."""
-        ...  # pragma: no cover
+        ...
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of the current state of `graph_id`."""
-        ...  # pragma: no cover
+        ...
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append `trajectory` to the named `split` for `graph_id`."""
-        ...  # pragma: no cover
+        ...
 
     def read_trajectories(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
         """Yield trajectories for `graph_id` from `split`, oldest first."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -147,11 +147,11 @@ class VectorIndex(Protocol):
 
     def upsert(self, key: str, vector: list[float]) -> None:
         """Store `vector` under `key`, replacing any existing entry."""
-        ...  # pragma: no cover
+        ...
 
     def query(self, vector: list[float], k: int) -> list[ScoredMatch]:
         """Return up to `k` matches nearest to `vector` by cosine distance."""
-        ...  # pragma: no cover
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +180,7 @@ class AtomicRepository(Protocol):
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Persist `graph`, failing if its id already exists."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -191,7 +191,7 @@ class VersionedRepository(Protocol):
         self, graph: ProceduralGraph, expected_revision: int
     ) -> ProceduralGraph:
         """Save only when the stored revision equals the expected token."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -206,7 +206,7 @@ class SnapshotRepository(Protocol):
         expected_revision: int,
     ) -> None:
         """Persist a snapshot only when the graph revision is unchanged."""
-        ...  # pragma: no cover
+        ...
 
     async def restore_snapshot(
         self,
@@ -216,7 +216,7 @@ class SnapshotRepository(Protocol):
         expected_revision: int | None = None,
     ) -> ProceduralGraph:
         """Restore a snapshot as a new graph revision."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
@@ -225,50 +225,50 @@ class EvolutionAuditRepository(Protocol):
 
     async def append_evolution_event(self, event: EvolutionEvent) -> None:
         """Append one immutable evolution decision."""
-        ...  # pragma: no cover
+        ...
 
     def read_evolution_events(self, graph_id: str) -> AsyncIterator[EvolutionEvent]:
         """Yield evolution decisions oldest first."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
-class LifecycleRepository(Protocol):  # pragma: no cover - structural typing only
+class LifecycleRepository(Protocol):
     """Optional capability for repositories with an async connection lifecycle."""
 
     async def initialize(self) -> None:
         """Open pools and validate the storage schema."""
-        ...  # pragma: no cover
+        ...
 
     async def close(self) -> None:
         """Close pools and release storage resources."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
-class RateLimitRepository(Protocol):  # pragma: no cover - capability contract
+class RateLimitRepository(Protocol):
     """Optional capability for atomically shared request rate limits."""
 
     async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
         """Consume one request and return `(allowed, retry_after_seconds)`."""
-        ...  # pragma: no cover
+        ...
 
 
 @runtime_checkable
-class BackupRepository(Protocol):  # pragma: no cover - capability contract
+class BackupRepository(Protocol):
     """Optional capability for creating verified storage backups."""
 
     async def backup_to(self, destination: Path) -> None:
         """Create an atomic, integrity-checked backup at `destination`."""
-        ...  # pragma: no cover
+        ...
 
     async def verify_backup(self, database_path: Path) -> None:
         """Verify an existing backup's SQLite integrity and schema version."""
-        ...  # pragma: no cover
+        ...
 
     async def restore_backup_to(self, source: Path, destination: Path) -> None:
         """Restore a verified backup to a new database path without overwriting."""
-        ...  # pragma: no cover
+        ...
 
 
 # ----------------------------------------------------------------------------
@@ -1225,7 +1225,7 @@ CREATE TABLE IF NOT EXISTS methodos_rate_limits (
 """
 
 
-def _load_asyncpg() -> Any:  # pragma: no cover - exercised by the Postgres integration suite
+def _load_asyncpg() -> Any:
     """Load the optional Postgres driver only when that backend is selected."""
     try:
         import asyncpg
@@ -1236,7 +1236,7 @@ def _load_asyncpg() -> Any:  # pragma: no cover - exercised by the Postgres inte
     return asyncpg
 
 
-class PostgresRepository:  # pragma: no cover - exercised by the Postgres integration suite
+class PostgresRepository:
     """Pooled Postgres Repository for horizontally scaled deployments."""
 
     def __init__(self, *, dsn: str, min_size: int = 1, max_size: int = 10) -> None:

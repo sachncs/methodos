@@ -114,12 +114,14 @@ branch = true
 source = ["methodos"]
 
 [tool.coverage.report]
-fail_under = 95
+# The 95% gate is enforced by CI (`--cov-fail-under=95`) where Postgres is
+# available; locally set METHODOS_POSTGRES_TEST_DSN to measure the full total.
 exclude_lines = [
     "pragma: no cover",
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
     "if TYPE_CHECKING:",
+    "^\\s*\\.\\.\\.$",
 ]
 
 [tool.ruff]
