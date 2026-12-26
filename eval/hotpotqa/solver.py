@@ -7,13 +7,14 @@ callback. methodos guidance is injected through `state.context`.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
+
+import structlog
 
 from methodos.adapter import AgentState
 from methodos.llm import LLMClient
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 REACT_PROMPT: str = """\
@@ -62,15 +63,25 @@ class HotpotQASolver:
         """
         prompt = REACT_PROMPT.format(context=state.context, query=state.query)
         response = await self.llm.complete(system="", user=prompt, temperature=0.0)
-        logger.debug("hotpotqa solver response: %s", response[:200])
+        logger.debug("hotpotqa_solver_response", response=response[:200])
         return response.strip()
 
 
-async def echo_search(query: str) -> str:
-    """Default test-only search that echoes the query back.
+class EchoSearch:
+    """Default test-only search backend that echoes the query back.
 
     Production deployments replace this with a real backend (e.g.,
     Wikipedia API, BM25 index). The default echoes the query back so the
     eval harness can run without external services.
     """
-    return f"(no results for: {query})"
+
+    async def __call__(self, query: str) -> str:
+        """Return a no-results snippet naming `query`.
+
+        Args:
+            query: The search query.
+
+        Returns:
+            A placeholder observation string.
+        """
+        return f"(no results for: {query})"

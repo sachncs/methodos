@@ -281,7 +281,7 @@ def eval(
         typer.echo(f"unknown benchmark: {benchmark!r}", err=True)
         raise typer.Exit(code=1)
     try:
-        from eval.hotpotqa.run import run_eval
+        from eval.hotpotqa.run import HotpotQAEvaluation
     except ModuleNotFoundError as exc:
         typer.echo(
             "The eval command requires the optional dependencies; install methodos[eval].",
@@ -289,10 +289,8 @@ def eval(
         )
         raise typer.Exit(code=2) from exc
 
-    async def _run() -> None:
-        await run_eval(graph_id=graph_id, n=n, seed=seed, model=model)
-
-    asyncio.run(_run())
+    evaluation = HotpotQAEvaluation(graph_id=graph_id, n=n, seed=seed, model=model)
+    asyncio.run(evaluation.execute())
 
 
 __all__ = ["cli", "main"]

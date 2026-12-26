@@ -1,65 +1,121 @@
-"""Tests for `eval.hotpotqa` helpers (EM, F1, task loading)."""
+"""Tests for `eval.hotpotqa` helpers (EM, F1, task loading, paired runner)."""
 
 from __future__ import annotations
 
 import builtins
 import json
-from collections.abc import Callable
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
-from eval.hotpotqa.run import exact_match, normalize, token_f1
-from eval.hotpotqa.tasks import (
-    DEFAULT_DATA_DIR,
-    HotpotQATask,
-    download_if_missing,
-    load_tasks,
+from eval.hotpotqa.run import (
+    AnswerScorer,
+    EvalResult,
+    EvaluationAgents,
+    HotpotQAEvaluation,
 )
+from eval.hotpotqa.solver import EchoSearch
+from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQADataset, HotpotQATask
+from methodos.domain.schema import Node, ProceduralGraph
+
+
+class RecordingImport:
+    """`builtins.__import__` replacement that records every imported name."""
+
+    def __init__(self) -> None:
+        self.original = builtins.__import__
+        self.names: list[str] = []
+
+    def __call__(
+        self,
+        name: str,
+        globals: Mapping[str, object] | None = None,
+        locals: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] = (),
+        level: int = 0,
+    ) -> object:
+        self.names.append(name)
+        return self.original(name, globals, locals, fromlist, level)
+
+
+class CannedLLM:
+    """`LLMClient` double that always returns the same completion."""
+
+    def __init__(self, response: str) -> None:
+        self.response = response
+        self.calls = 0
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        user: str,
+        json_schema: type[BaseModel] | None = None,
+        temperature: float = 0.0,
+        budget_scope: str | None = None,
+    ) -> str:
+        self.calls += 1
+        return self.response
 
 
 class TestNormalize:
     def test_lowercase_and_strip_whitespace(self) -> None:
-        assert normalize("  Hello   World  ") == "hello world"
+        assert AnswerScorer.normalize("  Hello   World  ") == "hello world"
 
     def test_handles_empty_string(self) -> None:
-        assert normalize("") == ""
+        assert AnswerScorer.normalize("") == ""
 
     def test_collapses_multiple_spaces(self) -> None:
-        assert normalize("a\n\t b") == "a b"
+        assert AnswerScorer.normalize("a\n\t b") == "a b"
 
 
 class TestExactMatch:
     def test_identical_strings_match(self) -> None:
-        assert exact_match("Paris", "Paris") == 1.0
+        assert AnswerScorer.exact_match("Paris", "Paris") == 1.0
 
     def test_case_insensitive(self) -> None:
-        assert exact_match("PARIS", "paris") == 1.0
+        assert AnswerScorer.exact_match("PARIS", "paris") == 1.0
 
     def test_whitespace_tolerant(self) -> None:
-        assert exact_match("  Paris  ", "Paris") == 1.0
+        assert AnswerScorer.exact_match("  Paris  ", "Paris") == 1.0
 
     def test_different_strings_no_match(self) -> None:
-        assert exact_match("Paris", "London") == 0.0
+        assert AnswerScorer.exact_match("Paris", "London") == 0.0
 
 
 class TestTokenF1:
     def test_identical_strings(self) -> None:
-        assert token_f1("Paris", "Paris") == 1.0
+        assert AnswerScorer.token_f1("Paris", "Paris") == 1.0
 
     def test_no_overlap(self) -> None:
-        assert token_f1("apple", "banana") == 0.0
+        assert AnswerScorer.token_f1("apple", "banana") == 0.0
 
     def test_partial_overlap(self) -> None:
         # "Paris France" vs "Paris Germany" → tokens "paris" overlaps
-        f1 = token_f1("Paris France", "Paris Germany")
+        f1 = AnswerScorer.token_f1("Paris France", "Paris Germany")
         assert 0.0 < f1 < 1.0
 
     def test_empty_predicted(self) -> None:
-        assert token_f1("", "Paris") == 0.0
+        assert AnswerScorer.token_f1("", "Paris") == 0.0
 
     def test_empty_gold(self) -> None:
-        assert token_f1("Paris", "") == 0.0
+        assert AnswerScorer.token_f1("Paris", "") == 0.0
+
+
+class TestAggregate:
+    def test_empty_results_are_zero(self) -> None:
+        aggregates = AnswerScorer.aggregate([])
+        assert (aggregates.em, aggregates.f1, aggregates.n) == (0.0, 0.0, 0)
+
+    def test_averages_em_and_f1(self) -> None:
+        rows = [
+            EvalResult("1", "Q", "A", "A", True, 1.0, 1.0),
+            EvalResult("2", "Q", "A", "B", True, 0.0, 0.5),
+        ]
+        aggregates = AnswerScorer.aggregate(rows)
+        assert (aggregates.em, aggregates.f1, aggregates.n) == (0.5, 0.75, 2)
 
 
 class TestLoadTasks:
@@ -71,7 +127,7 @@ class TestLoadTasks:
         ]
         path.write_text("\n".join(json.dumps(r) for r in records))
 
-        tasks = list(load_tasks(path=path))
+        tasks = list(HotpotQADataset.load_tasks(path=path))
         assert len(tasks) == 2
         assert isinstance(tasks[0], HotpotQATask)
         assert tasks[0].id == "1"
@@ -88,7 +144,7 @@ class TestLoadTasks:
         ]
         path.write_text("\n".join(json.dumps(r) for r in records))
 
-        tasks = list(load_tasks(path=path, limit=3))
+        tasks = list(HotpotQADataset.load_tasks(path=path, limit=3))
         assert len(tasks) == 3
         assert tasks[0].id == "0"
 
@@ -100,11 +156,12 @@ class TestLoadTasks:
             + json.dumps({"_id": "2", "question": "Q", "answer": "A", "supporting_facts": []})
             + "\n"
         )
-        tasks = list(load_tasks(path=path))
+        tasks = list(HotpotQADataset.load_tasks(path=path))
         assert len(tasks) == 2
 
     def test_default_data_dir_constant(self) -> None:
         assert Path.home() / ".methodos" / "eval_data" == DEFAULT_DATA_DIR
+        assert HotpotQADataset().path == DEFAULT_DATA_DIR / "hotpotqa_dev_distractor.jsonl"
 
 
 class TestHotpotQATaskToQuery:
@@ -122,7 +179,7 @@ class TestHotpotQATaskIsFrozen:
     def test_dataclass_is_frozen(self) -> None:
         task = HotpotQATask(question="Q", answer="A", supporting_facts=(), id="1")
         with pytest.raises((AttributeError, Exception)):  # FrozenInstanceError
-            task.question = "new"
+            task.question = "new"  # type: ignore[misc]
 
 
 class TestDownloadIfMissing:
@@ -131,26 +188,74 @@ class TestDownloadIfMissing:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """If JSONL is already at target_dir, return without calling datasets."""
+        """If JSONL is already at the dataset directory, return without calling datasets."""
         out = tmp_path / "hotpotqa_dev_distractor.jsonl"
         out.write_text('{"_id": "1", "question": "Q", "answer": "A", "supporting_facts": []}\n')
 
         # Verify datasets package is not even imported.
-        original_import = builtins.__import__
-        called: list[str] = []
+        recorder = RecordingImport()
+        monkeypatch.setattr(builtins, "__import__", recorder)
 
-        def recorded_import(
-            name: str,
-            globals: object | None = None,
-            locals: object | None = None,
-            fromlist: tuple[str, ...] = (),
-            level: int = 0,
-        ) -> object:
-            called.append(name)
-            return original_import(name, globals, locals, fromlist, level)
-
-        monkeypatch.setattr(builtins, "__import__", recorded_import)
-
-        path = download_if_missing(target_dir=tmp_path)
+        path = HotpotQADataset(directory=tmp_path).download_if_missing()
         assert path == out
-        assert "datasets" not in called
+        assert "datasets" not in recorder.names
+
+
+class TestEchoSearch:
+    async def test_echoes_query(self) -> None:
+        assert await EchoSearch()("paris") == "(no results for: paris)"
+
+
+class TestHotpotQAEvaluation:
+    def test_from_argv_parses_cli_arguments(self) -> None:
+        evaluation = HotpotQAEvaluation.from_argv(
+            ["--graph-id", "g", "--n", "3", "--seed", "7", "--model", "m"]
+        )
+        assert (evaluation.graph_id, evaluation.n, evaluation.seed, evaluation.model) == (
+            "g",
+            3,
+            7,
+            "m",
+        )
+
+    def test_from_argv_defaults(self) -> None:
+        evaluation = HotpotQAEvaluation.from_argv([])
+        assert (evaluation.graph_id, evaluation.n, evaluation.seed, evaluation.model) == (
+            None,
+            200,
+            0,
+            "gpt-4o-mini",
+        )
+
+    async def test_run_one_scores_answer_without_graph(self) -> None:
+        llm = CannedLLM("Answer: Paris")
+        result = await HotpotQAEvaluation.run_one(
+            question="Capital of France?",
+            task_id="1",
+            expected="Paris",
+            agents=EvaluationAgents(llm=llm, search=EchoSearch()),
+            graph=None,
+        )
+        assert result.predicted_answer == "Paris"
+        assert (result.em, result.f1, result.with_pg) == (1.0, 1.0, False)
+        assert llm.calls == 1
+
+    async def test_run_one_gives_up_after_max_steps(self) -> None:
+        llm = CannedLLM("search France")
+        result = await HotpotQAEvaluation.run_one(
+            question="Capital of France?",
+            task_id="1",
+            expected="Paris",
+            agents=EvaluationAgents(llm=llm, search=EchoSearch()),
+            graph=None,
+        )
+        assert result.predicted_answer == ""
+        assert result.em == 0.0
+        assert llm.calls == 4
+
+    def test_agents_build_adapter_only_with_graph(self) -> None:
+        agents = EvaluationAgents(llm=CannedLLM(""), search=EchoSearch())
+        solver = agents.solver()
+        graph = ProceduralGraph(id="g", nodes={"start": Node(id="start")}, terminal_ids={"start"})
+        assert agents.adapter(solver, None) is None
+        assert agents.adapter(solver, graph) is not None

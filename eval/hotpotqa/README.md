@@ -30,20 +30,23 @@ The harness:
 
 ## Plug in a real search backend
 
-The default `echo_search` returns `(no results)` — replace it with a real
-retrieval client before evaluating on production:
+The default `EchoSearch` returns `(no results)` — replace it with a real
+retrieval client before evaluating on production. Any async callable taking
+a query string works:
 
 ```python
-from eval.hotpotqa.run import run_eval
+import asyncio
+
+from eval.hotpotqa.run import HotpotQAEvaluation
 
 
-async def real_search(query: str) -> str:
-    # call your ColBERT / Elasticsearch / etc.
-    return "..."
+class RealSearch:
+    async def __call__(self, query: str) -> str:
+        # call your ColBERT / Elasticsearch / etc.
+        return "..."
 
 
-# Run with the custom search by calling _run_one directly or by
-# monkey-patching echo_search in your own entrypoint.
+asyncio.run(HotpotQAEvaluation(graph_id="my-graph", n=200, search=RealSearch()).execute())
 ```
 
 ## Method
@@ -60,6 +63,6 @@ For each task:
 
 ## Files
 
-- `tasks.py` — `HotpotQATask`, `load_tasks`, `download_if_missing`
-- `solver.py` — `HotpotQASolver` (ReAct-style), `echo_search`
-- `run.py` — `run_eval`, CLI entry, paired-aggregation helpers
+- `tasks.py` — `HotpotQATask`, `HotpotQADataset` (`download_if_missing`, `load_tasks`)
+- `solver.py` — `HotpotQASolver` (ReAct-style), `EchoSearch`
+- `run.py` — `HotpotQAEvaluation` (CLI entry and paired runner), `AnswerScorer` (EM, F1, aggregation)

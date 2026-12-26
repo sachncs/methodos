@@ -6,7 +6,7 @@ They are skipped automatically if neither `OPENAI_API_KEY` nor
 
 The test loads the local HotpotQA distractor JSONL (already cached at
 `~/.methodos/eval_data/hotpotqa_dev_distractor.jsonl` from a prior
-`download_if_missing` call) and runs the same prompt the production
+`HotpotQADataset.download_if_missing` call) and runs the same prompt the production
 `HotpotQASolver` uses.
 
 Run with:
@@ -32,9 +32,9 @@ from pathlib import Path
 
 import pytest
 
-from eval.hotpotqa.run import exact_match, token_f1
-from eval.hotpotqa.solver import HotpotQASolver, echo_search
-from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQATask, load_tasks
+from eval.hotpotqa.run import AnswerScorer
+from eval.hotpotqa.solver import EchoSearch, HotpotQASolver
+from eval.hotpotqa.tasks import HotpotQADataset, HotpotQATask
 from methodos.adapter import AgentState, PGAdapter
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.llm import LiteLLMClient, LLMClient
@@ -46,7 +46,7 @@ class LiveProviders:
     `METHODOS_LLM_MODEL` overrides the provider's default model.
     """
 
-    DATA_PATH: Path = DEFAULT_DATA_DIR / "hotpotqa_dev_distractor.jsonl"
+    DATA_PATH: Path = HotpotQADataset().path
     DEFAULT_MODELS = (
         ("OPENAI_API_KEY", "gpt-4o-mini"),
         ("ANTHROPIC_API_KEY", "claude-3-5-haiku-20241022"),
@@ -99,7 +99,7 @@ class TestLiveLLM:
         """Load the cached HotpotQA JSONL (up to 5 tasks)."""
         if not LiveProviders.DATA_PATH.exists():
             pytest.skip(f"HotpotQA data not at {LiveProviders.DATA_PATH}")
-        return list(load_tasks(path=LiveProviders.DATA_PATH, limit=5))
+        return list(HotpotQADataset.load_tasks(path=LiveProviders.DATA_PATH, limit=5))
 
     @pytest.fixture(scope="class")
     def paper_graph(self) -> ProceduralGraph:
@@ -237,23 +237,27 @@ class TestLiveLLM:
         self, llm: LLMClient, task: HotpotQATask
     ) -> tuple[str, float, float]:
         """Solve one task with the plain solver; return (prediction, EM, F1)."""
-        solver = HotpotQASolver(llm=llm, search=echo_search, max_steps=2)
+        solver = HotpotQASolver(llm=llm, search=EchoSearch(), max_steps=2)
         predicted = await self.run_solver_on_task(solver=solver, task=task, max_steps=2)
-        return predicted, exact_match(predicted, task.answer), token_f1(predicted, task.answer)
+        return (
+            predicted,
+            AnswerScorer.exact_match(predicted, task.answer),
+            AnswerScorer.token_f1(predicted, task.answer),
+        )
 
     async def run_pgadapter_scenario(
         self, llm: LLMClient, graph: ProceduralGraph, task: HotpotQATask
     ) -> tuple[str, float, float, bool]:
         """Solve one task through PGAdapter; return (prediction, EM, F1, guided)."""
-        solver = HotpotQASolver(llm=llm, search=echo_search, max_steps=4)
+        solver = HotpotQASolver(llm=llm, search=EchoSearch(), max_steps=4)
         adapter = PGAdapter(solver=solver, graph=graph, llm=llm)
         predicted, guidance_used = await self.run_pgadapter_on_task(
             adapter=adapter, task=task, max_steps=4
         )
         return (
             predicted,
-            exact_match(predicted, task.answer),
-            token_f1(predicted, task.answer),
+            AnswerScorer.exact_match(predicted, task.answer),
+            AnswerScorer.token_f1(predicted, task.answer),
             guidance_used,
         )
 

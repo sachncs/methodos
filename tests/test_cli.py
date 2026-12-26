@@ -9,6 +9,7 @@ import os
 import sys
 import types
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from typer.testing import CliRunner
@@ -21,6 +22,18 @@ from methodos.storage import (
     Task,
     Trajectory,
 )
+
+
+class RecordingEvaluation:
+    """Stand-in for `HotpotQAEvaluation` that records its configuration."""
+
+    calls: ClassVar[dict[str, object]] = {}
+
+    def __init__(self, **kwargs: object) -> None:
+        RecordingEvaluation.calls.update(kwargs)
+
+    async def execute(self) -> None:
+        """Do nothing; the real evaluation needs network and an LLM."""
 
 
 @pytest.fixture
@@ -325,10 +338,8 @@ class TestEvalCommand:
         calls: dict[str, object] = {}
         fake_module = types.ModuleType("eval.hotpotqa.run")
 
-        async def fake_run_eval(**kwargs: object) -> None:
-            calls.update(kwargs)
-
-        fake_module.run_eval = fake_run_eval  # type: ignore[attr-defined]
+        RecordingEvaluation.calls = calls
+        fake_module.HotpotQAEvaluation = RecordingEvaluation  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "eval.hotpotqa.run", fake_module)
         result = runner.invoke(cli, ["eval", "--benchmark", "hotpotqa", "--n", "1"])
         assert result.exit_code == 0, (result.exit_code, result.stdout)
