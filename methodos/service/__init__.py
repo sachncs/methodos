@@ -18,15 +18,11 @@ import hashlib
 import logging
 import math
 import os
-import re
-import secrets
 import time
-import uuid
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Protocol, cast, runtime_checkable
-from urllib.parse import urlsplit
 
 import structlog
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -58,8 +54,8 @@ from methodos.llm import (
     SQLiteTokenBudget,
     TokenPricing,
 )
+from methodos.service.security import ApiKeyAuthenticator, ApiKeyRoles, RequestValidator
 from methodos.storage import (
-    FilesystemRepository,
     GraphAlreadyExistsError,
     GraphRevisionConflictError,
     PostgresRepository,
@@ -74,10 +70,6 @@ logger = logging.getLogger(__name__)
 structured_logger = structlog.get_logger("methodos.service")
 request_tracer = trace.get_tracer("methodos.service")
 repository_tracer = trace.get_tracer("methodos.repository")
-GRAPH_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
-IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
-TENANT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
-REQUEST_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
 
 
 HTTP_REQUESTS = Counter(
@@ -116,8 +108,10 @@ class GraphCreateRequest(BaseModel):
     """Request body for `POST /v1/graphs`."""
 
     model_config = ConfigDict(extra="forbid")
-    id: str = Field(min_length=1, max_length=128, pattern=GRAPH_ID_PATTERN)
-    from_graph_id: str | None = Field(default=None, max_length=128, pattern=GRAPH_ID_PATTERN)
+    id: str = Field(min_length=1, max_length=128, pattern=RequestValidator.GRAPH_ID_PATTERN)
+    from_graph_id: str | None = Field(
+        default=None, max_length=128, pattern=RequestValidator.GRAPH_ID_PATTERN
+    )
 
 
 class GuidanceRequest(BaseModel):
@@ -171,7 +165,7 @@ class EvolutionJobStatus(BaseModel):
     """Public status returned while an evolution job is being processed."""
 
     model_config = ConfigDict(extra="forbid")
-    job_id: str = Field(min_length=1, max_length=128, pattern=GRAPH_ID_PATTERN)
+    job_id: str = Field(min_length=1, max_length=128, pattern=RequestValidator.GRAPH_ID_PATTERN)
     status: str = Field(min_length=1, max_length=32)
     detail: str | None = None
 
@@ -263,96 +257,6 @@ class ErrorResponse(BaseModel):
     detail: str | list[dict[str, object]]
     code: str
     request_id: str
-
-
-def validate_graph_id(graph_id: str) -> str:
-    """Validate a graph identifier before it reaches a repository."""
-    if re.fullmatch(GRAPH_ID_PATTERN, graph_id) is None:
-        raise HTTPException(status_code=422, detail="invalid graph_id")
-    return graph_id
-
-
-def validate_tenant_id(tenant_id: str) -> str:
-    """Validate a tenant identifier before it enters the request context."""
-    if re.fullmatch(TENANT_ID_PATTERN, tenant_id) is None:
-        raise ValueError("tenant ids must match the tenant identifier pattern")
-    return tenant_id
-
-
-def validate_idempotency_key(key: str | None) -> str | None:
-    """Validate an optional idempotency key before passing it to a runner."""
-    if key is None:
-        return None
-    if re.fullmatch(IDEMPOTENCY_KEY_PATTERN, key) is None:
-        raise HTTPException(status_code=422, detail="invalid Idempotency-Key")
-    return key
-
-
-def validate_cors_origins(origins: list[str], *, authenticated: bool) -> list[str]:
-    """Validate explicit browser origins before enabling CORS.
-
-    Wildcard origins are rejected for authenticated services because they make
-    browser-origin policy indistinguishable from public access.
-    """
-    validated: list[str] = []
-    for origin in origins:
-        parsed = urlsplit(origin)
-        if origin == "*":
-            if authenticated:
-                raise ValueError("wildcard CORS origins are not allowed with authentication")
-            raise ValueError("invalid CORS origin: '*' requires an explicit origin")
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.path
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError(f"invalid CORS origin: {origin!r}")
-        validated.append(origin)
-    return validated
-
-
-VALID_ROLES = frozenset({"reader", "writer", "operator"})
-
-
-def parse_api_key_roles(raw: str) -> dict[str, frozenset[str]]:
-    """Parse `key=role|role` entries without exposing key material."""
-    roles_by_key: dict[str, frozenset[str]] = {}
-    for item in raw.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        try:
-            key, raw_roles = item.split("=", maxsplit=1)
-        except ValueError as exc:
-            raise ValueError(
-                "METHODOS_API_KEY_ROLES must be comma-separated key=role|role entries"
-            ) from exc
-        key = key.strip()
-        roles = frozenset(role.strip().lower() for role in raw_roles.split("|") if role.strip())
-        if not key or not roles or not roles <= VALID_ROLES:
-            raise ValueError("METHODOS_API_KEY_ROLES contains an invalid key or role")
-        if key in roles_by_key:
-            raise ValueError("duplicate API key in METHODOS_API_KEY_ROLES")
-        roles_by_key[key] = roles
-    return roles_by_key
-
-
-def validate_api_key_roles(
-    roles_by_key: dict[str, frozenset[str]], configured_keys: tuple[str, ...]
-) -> None:
-    """Reject role assignments that cannot affect an authenticated key.
-
-    A typo in a production role mapping must fail startup instead of creating
-    a false impression that a key has been restricted.
-    """
-    unknown_keys = sorted(set(roles_by_key) - set(configured_keys))
-    if unknown_keys:
-        raise ValueError(
-            "METHODOS_API_KEY_ROLES contains keys that are not configured: "
-            + ", ".join(repr(key) for key in unknown_keys)
-        )
 
 
 def _optional_positive_int(name: str) -> int | None:
@@ -463,45 +367,6 @@ def _build_scoped_budget(repo: Repository) -> ScopedTokenBudget | None:
     return ScopedTokenBudget(factory)
 
 
-def validate_runtime_mode(
-    mode: str,
-    *,
-    repo: Repository,
-    authenticated: bool,
-    credentials: tuple[str, ...] = (),
-    role_keys: frozenset[str] = frozenset(),
-) -> str:
-    """Fail closed for deployment modes that are intended for shared hosts.
-
-    Filesystem persistence is process-local and API authentication is disabled
-    by default for developer ergonomics. Neither default is safe for a shared
-    staging or production service, so those modes require explicit durable
-    persistence and credentials at startup.
-    """
-    normalized = mode.strip().lower() or "development"
-    if normalized not in {"development", "test", "staging", "production"}:
-        raise ValueError("METHODOS_ENV must be one of development, test, staging, or production")
-    if normalized in {"staging", "production"}:
-        if not authenticated:
-            raise ValueError(
-                f"METHODOS_ENV={normalized} requires METHODOS_API_KEYS or METHODOS_TENANT_KEYS"
-            )
-        if any(len(credential) < 16 for credential in credentials):
-            raise ValueError(
-                f"METHODOS_ENV={normalized} requires API and tenant keys of at least 16 characters"
-            )
-        if set(role_keys) != set(credentials):
-            raise ValueError(
-                f"METHODOS_ENV={normalized} requires explicit roles for every configured API key"
-            )
-        if isinstance(repo, FilesystemRepository):
-            raise ValueError(
-                f"METHODOS_ENV={normalized} requires SQLite or Postgres persistence; "
-                "filesystem is process-local"
-            )
-    return normalized
-
-
 # ----------------------------------------------------------------------------
 # App factory
 # ----------------------------------------------------------------------------
@@ -551,27 +416,31 @@ def create_app(
                 raise ValueError(
                     "METHODOS_TENANT_KEYS must be comma-separated tenant:key pairs"
                 ) from exc
-            tenant_id = validate_tenant_id(tenant_id.strip())
+            tenant_id = RequestValidator.tenant_id(tenant_id.strip())
             tenant_key = tenant_key.strip()
             if not tenant_key:
                 raise ValueError("METHODOS_TENANT_KEYS cannot contain empty keys")
             if tenant_id in tenant_keys:
                 raise ValueError(f"duplicate tenant id: {tenant_id}")
             tenant_keys[tenant_id] = tenant_key
-    configured_tenant_id = validate_tenant_id(
+    configured_tenant_id = RequestValidator.tenant_id(
         os.environ.get("METHODOS_TENANT_ID", "default").strip() or "default"
     )
-    api_key_roles = parse_api_key_roles(os.environ.get("METHODOS_API_KEY_ROLES", ""))
-    validate_api_key_roles(
-        api_key_roles,
-        tuple(tenant_keys.values()) if tenant_keys else configured_api_keys,
-    )
-    validate_runtime_mode(
+    api_key_roles = ApiKeyRoles.parse(os.environ.get("METHODOS_API_KEY_ROLES", ""))
+    credentials = tuple(tenant_keys.values()) if tenant_keys else configured_api_keys
+    api_key_roles.validate_keys(credentials)
+    runtime_mode = RequestValidator.runtime_mode(
         os.environ.get("METHODOS_ENV", "development"),
-        repo=backend_repo,
         authenticated=bool(configured_api_keys or tenant_keys),
-        credentials=tuple(tenant_keys.values()) if tenant_keys else configured_api_keys,
-        role_keys=frozenset(api_key_roles),
+        credentials=credentials,
+        role_keys=api_key_roles.keys(),
+    )
+    RequestValidator.shared_persistence(runtime_mode, backend_repo)
+    authenticator = ApiKeyAuthenticator(
+        api_keys=configured_api_keys,
+        tenant_keys=tenant_keys,
+        tenant_id=configured_tenant_id,
+        roles=api_key_roles,
     )
     configured_rate_limit = int(os.environ.get("METHODOS_RATE_LIMIT_PER_MINUTE", "0"))
     if configured_rate_limit < 0:
@@ -683,14 +552,14 @@ def create_app(
         for origin in os.environ.get("METHODOS_CORS_ORIGINS", "").split(",")
         if origin.strip()
     ]
-    cors_origins = validate_cors_origins(
+    validated_cors_origins = RequestValidator.cors_origins(
         cors_origins,
         authenticated=bool(configured_api_keys or tenant_keys),
     )
-    if cors_origins:
+    if validated_cors_origins:
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=cors_origins,
+            allow_origins=list(validated_cors_origins),
             allow_credentials=False,
             allow_methods=["GET", "POST", "PUT"],
             allow_headers=[
@@ -709,12 +578,7 @@ def create_app(
         call_next: RequestResponseEndpoint,
     ) -> Response:
         """Attach request correlation and baseline browser security headers."""
-        supplied_request_id = request.headers.get("x-request-id")
-        request_id = (
-            supplied_request_id
-            if supplied_request_id and re.fullmatch(REQUEST_ID_PATTERN, supplied_request_id)
-            else str(uuid.uuid4())
-        )
+        request_id = RequestValidator.request_id(request.headers.get("x-request-id"))
         request.state.request_id = request_id
         started_at = time.perf_counter()
         original_receive = request._receive
@@ -825,7 +689,7 @@ def create_app(
                 return harden_response(limited_response, request_id)
         if (configured_api_keys or tenant_keys) and not public_path:
             try:
-                tenant_id, _ = tenant_auth(request)
+                tenant_id = authenticator.authenticate(request)
             except HTTPException as exc:
                 code = "forbidden" if exc.status_code == 403 else "unauthorized"
                 AUTH_FAILURES.labels(code).inc()
@@ -864,70 +728,21 @@ def create_app(
         llm: LLMClient = app.state.llm
         return llm
 
-    def request_tenant(request: Request) -> str:
-        """Return the authenticated tenant assigned by request middleware."""
-        tenant_id = getattr(request.state, "tenant_id", configured_tenant_id)
-        return validate_tenant_id(tenant_id)
-
-    def require_role(request: Request, role: str) -> None:
-        """Require a role assigned by authentication middleware."""
-        roles = getattr(request.state, "roles", VALID_ROLES)
-        role_grants = {
-            "reader": {"reader", "writer", "operator"},
-            "writer": {"writer", "operator"},
-            "operator": {"operator"},
-        }
-        if not roles.intersection(role_grants[role]):
-            raise HTTPException(status_code=403, detail=f"{role} role is required")
-
-    def storage_graph_id(tenant_id: str, graph_id: str) -> str:
-        """Map a public graph id into an isolated tenant namespace."""
-        if not tenant_keys:
-            return graph_id
-        digest = hashlib.sha256(f"{tenant_id}:{graph_id}".encode()).hexdigest()
-        return digest
-
     async def load_scoped_graph(repo: Repository, tenant_id: str, graph_id: str) -> ProceduralGraph:
         """Load a graph from the authenticated tenant namespace."""
         with repository_tracer.start_as_current_span("methodos.repository.load_graph") as span:
             span.set_attribute("methodos.repository.backend", type(repo).__name__)
-            stored = await repo.load_graph(storage_graph_id(tenant_id, graph_id))
+            stored = await repo.load_graph(authenticator.storage_graph_id(tenant_id, graph_id))
         return stored.model_copy(update={"id": graph_id})
 
     async def create_scoped_graph(repo: Repository, tenant_id: str, graph: ProceduralGraph) -> None:
         """Persist a graph under the authenticated tenant namespace."""
-        stored = graph.model_copy(update={"id": storage_graph_id(tenant_id, graph.id)})
+        stored = graph.model_copy(
+            update={"id": authenticator.storage_graph_id(tenant_id, graph.id)}
+        )
         with repository_tracer.start_as_current_span("methodos.repository.create_graph") as span:
             span.set_attribute("methodos.repository.backend", type(repo).__name__)
             await repo.create_graph(stored)
-
-    def tenant_auth(request: Request) -> tuple[str, str]:
-        """Authenticate a request and return `(tenant_id, api_key)`."""
-        supplied_key = request.headers.get("x-api-key", "")
-        requested_tenant = request.headers.get("x-tenant-id")
-        if tenant_keys:
-            for tenant_id, tenant_key in tenant_keys.items():
-                if secrets.compare_digest(supplied_key, tenant_key):
-                    if requested_tenant and requested_tenant != tenant_id:
-                        raise HTTPException(status_code=403, detail="tenant mismatch")
-                    request.state.roles = api_key_roles.get(supplied_key, frozenset({"writer"}))
-                    return tenant_id, supplied_key
-            raise HTTPException(status_code=401, detail="missing or invalid API key")
-        if configured_api_keys:
-            matched_key = next(
-                (
-                    configured_key
-                    for configured_key in configured_api_keys
-                    if secrets.compare_digest(supplied_key, configured_key)
-                ),
-                None,
-            )
-            if matched_key is None:
-                raise HTTPException(status_code=401, detail="missing or invalid API key")
-            request.state.roles = api_key_roles.get(matched_key, frozenset({"writer"}))
-        if requested_tenant and requested_tenant != configured_tenant_id:
-            raise HTTPException(status_code=403, detail="tenant mismatch")
-        return configured_tenant_id, supplied_key
 
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -970,10 +785,10 @@ def create_app(
         request: Request,
         repo: Repository = Depends(get_repo),
     ) -> ProceduralGraph:
-        validate_graph_id(graph_id)
-        require_role(request, "reader")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(request, "reader")
         try:
-            return await load_scoped_graph(repo, request_tenant(request), graph_id)
+            return await load_scoped_graph(repo, authenticator.request_tenant(request), graph_id)
         except FileNotFoundError:
             logger.info("graph not found: %s", graph_id)
             raise HTTPException(status_code=404, detail="graph not found") from None
@@ -984,8 +799,8 @@ def create_app(
         http_request: Request,
         repo: Repository = Depends(get_repo),
     ) -> ProceduralGraph:
-        require_role(http_request, "writer")
-        tenant_id = request_tenant(http_request)
+        authenticator.require_role(http_request, "writer")
+        tenant_id = authenticator.request_tenant(http_request)
         if request.from_graph_id:
             try:
                 base = await load_scoped_graph(repo, tenant_id, request.from_graph_id)
@@ -1011,10 +826,12 @@ def create_app(
         repo: Repository = Depends(get_repo),
         llm: LLMClient = Depends(get_llm),
     ) -> GuidanceResponse:
-        validate_graph_id(graph_id)
-        require_role(http_request, "reader")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(http_request, "reader")
         try:
-            graph = await load_scoped_graph(repo, request_tenant(http_request), graph_id)
+            graph = await load_scoped_graph(
+                repo, authenticator.request_tenant(http_request), graph_id
+            )
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="graph not found") from None
 
@@ -1033,7 +850,7 @@ def create_app(
             graph=sub,
             query=request.query,
             trajectory=steps,
-            budget_scope=f"{request_tenant(http_request)}:{graph_id}",
+            budget_scope=f"{authenticator.request_tenant(http_request)}:{graph_id}",
         )
         return GuidanceResponse(guidance=guidance)
 
@@ -1046,23 +863,18 @@ def create_app(
         repo: Repository = Depends(get_repo),
     ) -> ProceduralGraph:
         """Compare-and-swap a graph using its integer `If-Match` revision."""
-        validate_graph_id(graph_id)
-        require_role(http_request, "writer")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(http_request, "writer")
         if graph.id != graph_id:
             raise HTTPException(status_code=422, detail="body graph id does not match path")
-        if if_match is None:
-            raise HTTPException(status_code=428, detail="If-Match revision is required")
-        try:
-            expected_revision = int(if_match.strip('"'))
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail="If-Match must be an integer revision"
-            ) from None
-        if expected_revision < 0:
-            raise HTTPException(status_code=400, detail="If-Match must be non-negative")
+        expected_revision = RequestValidator.if_match_revision(if_match)
         try:
             stored_graph = graph.model_copy(
-                update={"id": storage_graph_id(request_tenant(http_request), graph_id)}
+                update={
+                    "id": authenticator.storage_graph_id(
+                        authenticator.request_tenant(http_request), graph_id
+                    )
+                }
             )
             with repository_tracer.start_as_current_span(
                 "methodos.repository.save_graph_if_revision"
@@ -1084,21 +896,14 @@ def create_app(
         repo: Repository = Depends(get_repo),
     ) -> ProceduralGraph:
         """Restore a named graph snapshot with optimistic concurrency control."""
-        validate_graph_id(graph_id)
-        require_role(http_request, "operator")
-        if if_match is None:
-            raise HTTPException(status_code=428, detail="If-Match revision is required")
-        try:
-            expected_revision = int(if_match.strip('"'))
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail="If-Match must be an integer revision"
-            ) from None
-        if expected_revision < 0:
-            raise HTTPException(status_code=400, detail="If-Match must be non-negative")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(http_request, "operator")
+        expected_revision = RequestValidator.if_match_revision(if_match)
         try:
             restored = await repo.restore_snapshot(
-                storage_graph_id(request_tenant(http_request), graph_id),
+                authenticator.storage_graph_id(
+                    authenticator.request_tenant(http_request), graph_id
+                ),
                 tag,
                 expected_revision=expected_revision,
             )
@@ -1123,25 +928,18 @@ def create_app(
         repo: Repository = Depends(get_repo),
     ) -> SnapshotResponse:
         """Create an operator-only snapshot guarded by the current revision."""
-        validate_graph_id(graph_id)
-        require_role(http_request, "operator")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(http_request, "operator")
         try:
             StorageComponent.validate(tag, field="tag")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if if_match is None:
-            raise HTTPException(status_code=428, detail="If-Match revision is required")
-        try:
-            expected_revision = int(if_match.strip('"'))
-        except ValueError:
-            raise HTTPException(
-                status_code=400, detail="If-Match must be an integer revision"
-            ) from None
-        if expected_revision < 0:
-            raise HTTPException(status_code=400, detail="If-Match must be non-negative")
+        expected_revision = RequestValidator.if_match_revision(if_match)
         try:
             await repo.snapshot_if_revision(
-                storage_graph_id(request_tenant(http_request), graph_id),
+                authenticator.storage_graph_id(
+                    authenticator.request_tenant(http_request), graph_id
+                ),
                 tag,
                 expected_revision=expected_revision,
             )
@@ -1157,11 +955,11 @@ def create_app(
         http_request: Request,
     ) -> EvolutionJobStatus:
         """Return status for a host-owned evolution job."""
-        validate_graph_id(job_id)
-        require_role(http_request, "operator")
+        RequestValidator.graph_id(job_id)
+        authenticator.require_role(http_request, "operator")
         if evolution_runner is None:
             raise HTTPException(status_code=501, detail="evolution runner is not configured")
-        tenant_id = request_tenant(http_request)
+        tenant_id = authenticator.request_tenant(http_request)
         if tenant_keys:
             if not isinstance(evolution_runner, TenantScopedEvolutionRunner):
                 raise HTTPException(
@@ -1189,10 +987,10 @@ def create_app(
         http_request: Request,
         repo: Repository = Depends(get_repo),
     ) -> EvolveResponse:
-        validate_graph_id(graph_id)
-        require_role(http_request, "operator")
+        RequestValidator.graph_id(graph_id)
+        authenticator.require_role(http_request, "operator")
         try:
-            await load_scoped_graph(repo, request_tenant(http_request), graph_id)
+            await load_scoped_graph(repo, authenticator.request_tenant(http_request), graph_id)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="graph not found") from None
         del repo
@@ -1205,8 +1003,10 @@ def create_app(
                 ),
             )
         request_id = getattr(http_request.state, "request_id", "unknown")
-        tenant_id = request_tenant(http_request)
-        idempotency_key = validate_idempotency_key(http_request.headers.get("idempotency-key"))
+        tenant_id = authenticator.request_tenant(http_request)
+        idempotency_key = RequestValidator.idempotency_key(
+            http_request.headers.get("idempotency-key")
+        )
         try:
             tenant_runner: TenantScopedEvolutionRunner | None = None
             if tenant_keys and not isinstance(evolution_runner, TenantScopedEvolutionRunner):

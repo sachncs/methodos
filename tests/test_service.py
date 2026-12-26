@@ -33,14 +33,8 @@ from methodos.service import (
     _optional_nonnegative_float,
     _positive_float,
     create_app,
-    parse_api_key_roles,
-    validate_api_key_roles,
-    validate_cors_origins,
-    validate_graph_id,
-    validate_idempotency_key,
-    validate_runtime_mode,
-    validate_tenant_id,
 )
+from methodos.service.security import ApiKeyRoles, RequestValidator
 from methodos.storage import (
     FilesystemRepository,
     Repository,
@@ -155,36 +149,29 @@ class TestHealth:
 
     def test_production_mode_requires_authentication(self, seeded_repo: SQLiteRepository) -> None:
         with pytest.raises(ValueError, match="requires METHODOS_API_KEYS"):
-            validate_runtime_mode(
+            RequestValidator.runtime_mode(
                 "production",
-                repo=seeded_repo,
                 authenticated=False,
             )
 
     def test_production_mode_rejects_filesystem_persistence(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="requires SQLite or Postgres"):
-            validate_runtime_mode(
-                "production",
-                repo=FilesystemRepository(root=tmp_path / "files"),
-                authenticated=True,
-                credentials=("x" * 16,),
-                role_keys=frozenset({"x" * 16}),
+            RequestValidator.shared_persistence(
+                "production", FilesystemRepository(root=tmp_path / "files")
             )
 
     def test_production_mode_rejects_weak_credentials(self, seeded_repo: SQLiteRepository) -> None:
         with pytest.raises(ValueError, match="at least 16 characters"):
-            validate_runtime_mode(
+            RequestValidator.runtime_mode(
                 "production",
-                repo=seeded_repo,
                 authenticated=True,
                 credentials=("short",),
             )
 
     def test_production_mode_requires_explicit_roles(self, seeded_repo: SQLiteRepository) -> None:
         with pytest.raises(ValueError, match="explicit roles"):
-            validate_runtime_mode(
+            RequestValidator.runtime_mode(
                 "production",
-                repo=seeded_repo,
                 authenticated=True,
                 credentials=("x" * 16,),
             )
@@ -221,9 +208,8 @@ class TestHealth:
         credentials = ("x" * 16,) if authenticated else ()
         role_keys = frozenset(credentials)
         assert (
-            validate_runtime_mode(
+            RequestValidator.runtime_mode(
                 mode,
-                repo=seeded_repo,
                 authenticated=authenticated,
                 credentials=credentials,
                 role_keys=role_keys,
@@ -233,7 +219,7 @@ class TestHealth:
 
     def test_runtime_mode_rejects_unknown_mode(self, seeded_repo: SQLiteRepository) -> None:
         with pytest.raises(ValueError, match="must be one of"):
-            validate_runtime_mode("preview", repo=seeded_repo, authenticated=False)
+            RequestValidator.runtime_mode("preview", authenticated=False)
 
     def test_configures_durable_scoped_budget(
         self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
@@ -310,42 +296,41 @@ class TestHealth:
             create_app(repo=FilesystemRepository(root=tmp_path / "files"))
 
     def test_parse_api_key_roles(self) -> None:
-        assert parse_api_key_roles("read=reader,ops=operator|writer") == {
+        assert ApiKeyRoles.parse("read=reader,ops=operator|writer").roles_by_key == {
             "read": frozenset({"reader"}),
             "ops": frozenset({"operator", "writer"}),
         }
         with pytest.raises(ValueError, match="invalid key or role"):
-            parse_api_key_roles("read=unknown")
+            ApiKeyRoles.parse("read=unknown")
         with pytest.raises(ValueError, match="key=role"):
-            parse_api_key_roles("malformed")
+            ApiKeyRoles.parse("malformed")
         with pytest.raises(ValueError, match="duplicate"):
-            parse_api_key_roles("read=reader,read=writer")
+            ApiKeyRoles.parse("read=reader,read=writer")
 
     @pytest.mark.parametrize("value", ["", "bad/id", "a" * 129])
     def test_rejects_invalid_graph_ids(self, value: str) -> None:
         with pytest.raises(HTTPException, match="invalid graph_id"):
-            validate_graph_id(value)
+            RequestValidator.graph_id(value)
 
     @pytest.mark.parametrize("value", ["", "bad tenant", "a" * 65])
     def test_rejects_invalid_tenant_ids(self, value: str) -> None:
         with pytest.raises(ValueError, match="tenant identifier"):
-            validate_tenant_id(value)
+            RequestValidator.tenant_id(value)
 
     @pytest.mark.parametrize("value", ["", "contains spaces", "a" * 129])
     def test_rejects_invalid_idempotency_keys(self, value: str) -> None:
         with pytest.raises(HTTPException, match="invalid Idempotency-Key"):
-            validate_idempotency_key(value)
-        assert validate_idempotency_key(None) is None
+            RequestValidator.idempotency_key(value)
+        assert RequestValidator.idempotency_key(None) is None
 
     def test_rejects_roles_for_unconfigured_keys(self) -> None:
         with pytest.raises(ValueError, match="not configured"):
-            validate_api_key_roles({"missing": frozenset({"reader"})}, ("active",))
+            ApiKeyRoles({"missing": frozenset({"reader"})}).validate_keys(("active",))
 
     def test_accepts_roles_for_configured_keys(self) -> None:
-        validate_api_key_roles(
-            {"reader-key": frozenset({"reader"}), "writer-key": frozenset({"writer"})},
-            ("reader-key", "writer-key"),
-        )
+        ApiKeyRoles(
+            {"reader-key": frozenset({"reader"}), "writer-key": frozenset({"writer"})}
+        ).validate_keys(("reader-key", "writer-key"))
 
     def test_health_returns_ok(self, client: TestClient) -> None:
         response = client.get("/health")
@@ -757,12 +742,12 @@ class TestConcurrentHttpResilience:
 
     def test_invalid_cors_origin_fails_fast(self) -> None:
         with pytest.raises(ValueError, match="invalid CORS origin"):
-            validate_cors_origins(["https://console.example/path"], authenticated=False)
+            RequestValidator.cors_origins(["https://console.example/path"], authenticated=False)
 
     @pytest.mark.parametrize("authenticated", [True, False])
     def test_wildcard_cors_origin_fails_fast(self, authenticated: bool) -> None:
         with pytest.raises(ValueError, match=r"wildcard|explicit origin"):
-            validate_cors_origins(["*"], authenticated=authenticated)
+            RequestValidator.cors_origins(["*"], authenticated=authenticated)
 
     def test_readiness_returns_503_on_repository_failure(self) -> None:
         class BrokenRepository:
