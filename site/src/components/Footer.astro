@@ -1,0 +1,50 @@
+---
+import BrandMark from "./BrandMark.astro";
+import { REPO, url } from "../lib/site";
+---
+<footer class="site-footer">
+  <div class="wrap row">
+    <a class="brand" href={url()}>
+      <BrandMark size={20} />
+      <span>methodos</span>
+    </a>
+    <span class="tagline">Self-evolving procedural graphs for LLM agents.</span>
+    <span class="links">
+      <a href={url("docs/")}>Docs</a>
+      <a href={REPO}>GitHub <span aria-hidden="true">↗</span></a>
+      <span>Apache-2.0</span>
+    </span>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 28px;
+    padding: 28px 0 36px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink);
+    font-weight: 650;
+  }
+  .tagline {
+    margin-right: auto;
+  }
+  .links {
+    display: flex;
+    gap: 20px;
+  }
+  .links a:hover {
+    color: var(--ink);
+  }
+</style>

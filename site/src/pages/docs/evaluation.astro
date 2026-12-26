@@ -13,7 +13,7 @@ const base = import.meta.env.BASE_URL;
         <h2 id="question">Start with a falsifiable question</h2>
         <p>Define the task distribution, success metric, cost budget, and acceptable variance before running the experiment. Record graph revision, model, prompt configuration, and seed with every result.</p>
         <h2 id="harness">Run HotpotQA</h2>
-        <pre><code>pip install "methodos[eval]"
+        <pre tabindex="0"><code>pip install "methodos[eval]"
 methodos eval hotpotqa --graph-id my-graph --n 200 --model gpt-4o-mini</code></pre>
         <p>The included harness compares with-procedural-graph and without-procedural-graph conditions and writes enough metadata to reproduce the run. Live provider tests are opt-in because they incur cost and depend on external availability.</p>
         <h2 id="extend">Add a benchmark</h2>

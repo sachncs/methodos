@@ -19,7 +19,7 @@ const base = import.meta.env.BASE_URL;
         <p><span class="pill">SQLite</span><span class="pill">Postgres</span><span class="pill">Filesystem (development)</span><span class="pill">sqlite-vec (optional)</span></p>
         <p>SQLite provides WAL-backed local durability and atomic compare-and-swap. Postgres provides pooled transactions and the shared state needed for horizontal service replicas. Filesystem persistence is intentionally development-only.</p>
         <h2 id="rest">REST endpoints</h2>
-        <pre><code is:raw>GET  /health
+        <pre tabindex="0"><code is:raw>GET  /health
 GET  /ready
 GET  /metrics
 GET  /v1/graphs/{id}

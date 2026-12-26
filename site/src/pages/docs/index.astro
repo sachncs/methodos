@@ -16,7 +16,7 @@ const base = import.meta.env.BASE_URL;
         <p>Start locally with SQLite. Add Postgres only when the service needs shared durable state across replicas.</p>
         <a class="button" href={`${base}docs/getting-started/`}>Open the getting-started guide <span aria-hidden="true">→</span></a>
       </div>
-      <pre><code>pip install methodos
+      <pre tabindex="0"><code>pip install methodos
 methodos init
 uvicorn methodos.service:app --reload</code></pre>
     </section>
@@ -42,13 +42,13 @@ uvicorn methodos.service:app --reload</code></pre>
   </div>
 </DocsLayout>
 <style>
-  .quickstart { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin: 8px 0 100px; padding: 30px; border: 1px solid #d7d6ce; background: #ecebe5; }
+  .quickstart { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin: 8px 0 100px; padding: 30px; border: 1px solid var(--line); background: var(--paper-2); }
   .quickstart h2, .path-section h2, .reference h2 { margin: 12px 0; font-size: clamp(30px, 4vw, 48px); line-height: 1; letter-spacing: -.065em; }
-  .quickstart p { max-width: 480px; color: #555850; line-height: 1.65; }.quickstart pre { align-self: center; margin: 0; }
-  .button { display: inline-flex; gap: 12px; margin-top: 12px; padding: 12px 15px; border-radius: 5px; background: #171817; color: #fff; font-size: 13px; }.button:hover { background: #3e4d19; }
+  .quickstart p { max-width: 480px; color: var(--ink-2); line-height: 1.65; }.quickstart pre { align-self: center; margin: 0; }
+  .button { display: inline-flex; gap: 12px; margin-top: 12px; padding: 12px 15px; border-radius: 5px; background: var(--ink); color: var(--paper); font-size: 13px; }.button:hover { background: #3e4d19; }
   .path-section { display: grid; grid-template-columns: 260px 1fr; gap: 70px; margin-bottom: 100px; }.section-heading h2 { margin-top: 18px; }
-  .path-list { border-top: 1px solid #d7d6ce; }.path-list a { display: grid; grid-template-columns: 42px 1fr 20px; gap: 18px; align-items: start; padding: 22px 0; border-bottom: 1px solid #d7d6ce; }.path-list a:hover strong, .path-list a:hover i { color: #657d16; }
-  .path-list b { color: #657d16; font: 12px ui-monospace, monospace; }.path-list strong { display: block; margin-bottom: 6px; font-size: 18px; letter-spacing: -.03em; }.path-list small { display: block; color: #65675f; line-height: 1.55; }.path-list i { color: #85877e; font-style: normal; }
-  .reference { padding-top: 70px; border-top: 1px solid #d7d6ce; }.reference-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-top: 36px; background: #d7d6ce; }.reference-grid div { min-height: 150px; padding: 22px; background: #f5f4ef; }.reference-grid code { color: #3f4f11; font: 13px ui-monospace, monospace; }.reference-grid p { color: #65675f; font-size: 13px; line-height: 1.55; }
+  .path-list { border-top: 1px solid var(--line); }.path-list a { display: grid; grid-template-columns: 42px 1fr 20px; gap: 18px; align-items: start; padding: 22px 0; border-bottom: 1px solid var(--line); }.path-list a:hover strong, .path-list a:hover i { color: var(--accent-text); }
+  .path-list b { color: var(--accent-text); font: 12px ui-monospace, monospace; }.path-list strong { display: block; margin-bottom: 6px; font-size: 18px; letter-spacing: -.03em; }.path-list small { display: block; color: var(--muted); line-height: 1.55; }.path-list i { color: var(--muted); font-style: normal; }
+  .reference { padding-top: 70px; border-top: 1px solid var(--line); }.reference-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-top: 36px; background: var(--line); }.reference-grid div { min-height: 150px; padding: 22px; background: var(--paper); }.reference-grid code { color: var(--accent-text); font: 13px ui-monospace, monospace; }.reference-grid p { color: var(--muted); font-size: 13px; line-height: 1.55; }
   @media (max-width: 780px) { .quickstart, .path-section { grid-template-columns: 1fr; gap: 28px; margin-bottom: 70px; }.reference-grid { grid-template-columns: 1fr 1fr; } } @media (max-width: 480px) { .reference-grid { grid-template-columns: 1fr; } }
 </style>

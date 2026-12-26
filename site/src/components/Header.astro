@@ -1,0 +1,62 @@
+---
+import BrandMark from "./BrandMark.astro";
+import { REPO, url } from "../lib/site";
+
+const nav = [
+  { label: "How it works", href: url("#loop") },
+  { label: "Architecture", href: url("#architecture") },
+  { label: "Docs", href: url("docs/") },
+];
+---
+<header class="site-header">
+  <div class="wrap bar">
+    <a class="brand" href={url()} aria-label="methodos home">
+      <BrandMark />
+      <span>methodos</span>
+    </a>
+    <nav aria-label="Primary">
+      {nav.map((item) => <a href={item.href}>{item.label}</a>)}
+    </nav>
+    <a class="source" href={REPO}>GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</header>
+
+<style>
+  .site-header {
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
+    font-size: var(--text-sm);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    height: var(--header-h);
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    font-size: 1rem;
+  }
+  nav {
+    display: flex;
+    gap: 28px;
+    color: var(--muted);
+  }
+  nav a:hover,
+  .source:hover {
+    color: var(--ink);
+  }
+  .source {
+    color: var(--muted);
+  }
+  @media (max-width: 780px) {
+    nav {
+      display: none;
+    }
+  }
+</style>

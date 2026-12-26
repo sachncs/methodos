@@ -1,0 +1,46 @@
+---
+import "../styles/global.css";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import { SITE_NAME, SITE_URL, url } from "../lib/site";
+
+interface Props {
+  /** Page title without the site suffix. */
+  title: string;
+  description: string;
+  /** Use the title verbatim instead of appending " — methodos". */
+  rawTitle?: boolean;
+  ogType?: "website" | "article";
+  noindex?: boolean;
+}
+
+const { title, description, rawTitle = false, ogType = "website", noindex = false } = Astro.props;
+const fullTitle = rawTitle ? title : `${title} — ${SITE_NAME}`;
+const canonical = new URL(Astro.url.pathname, SITE_URL).href;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex" />}
+    <link rel="canonical" href={canonical} />
+    <meta name="theme-color" content="#f5f4ef" />
+    <link rel="icon" href={url("favicon.svg")} type="image/svg+xml" />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:url" content={canonical} />
+    <slot name="head" />
+  </head>
+  <body>
+    <Header />
+    <main id="main" tabindex="-1">
+      <slot />
+    </main>
+    <Footer />
+  </body>
+</html>
