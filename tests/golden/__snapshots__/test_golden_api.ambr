@@ -1,0 +1,1792 @@
+# serializer version: 1
+# name: TestGoldenApi.test_open_session
+  list([
+    dict({
+      'body': dict({
+        'status': 'ok',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /health',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'status': 'ready',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /ready',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'seed',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+          'answer': dict({
+            'description': '',
+            'id': 'answer',
+          }),
+          'start': dict({
+            'description': '',
+            'id': 'start',
+          }),
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+          'answer',
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/seed',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_found',
+        'detail': 'graph not found',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/missing',
+      'status': 404,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': 'invalid graph_id',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/bad%20id',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'flow',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 201,
+    }),
+    dict({
+      'body': dict({
+        'code': 'conflict',
+        'detail': "graph 'flow' already exists",
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 409,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'copy',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+          'answer': dict({
+            'description': '',
+            'id': 'answer',
+          }),
+          'start': dict({
+            'description': '',
+            'id': 'start',
+          }),
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+          'answer',
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 201,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_found',
+        'detail': 'source graph not found',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 404,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': list([
+          dict({
+            'ctx': dict({
+              'pattern': '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$',
+            }),
+            'input': 'bad id',
+            'loc': list([
+              'body',
+              'id',
+            ]),
+            'msg': "String should match pattern '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'",
+            'type': 'string_pattern_mismatch',
+          }),
+        ]),
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'guidance': 'golden-guidance',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/guidance',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': list([
+          dict({
+            'ctx': dict({
+              'min_length': 1,
+            }),
+            'input': '',
+            'loc': list([
+              'body',
+              'query',
+            ]),
+            'msg': 'String should have at least 1 character',
+            'type': 'string_too_short',
+          }),
+        ]),
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/guidance',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'code': 'precondition_required',
+        'detail': 'If-Match revision is required',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/snapshot/v1',
+      'status': 428,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': 'If-Match must be an integer revision',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/snapshot/v1',
+      'status': 400,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': 'If-Match must be non-negative',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/snapshot/v1',
+      'status': 400,
+    }),
+    dict({
+      'body': dict({
+        'graph_id': 'seed',
+        'revision': 0,
+        'tag': 'v1',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/snapshot/v1',
+      'status': 201,
+    }),
+    dict({
+      'body': dict({
+        'code': 'conflict',
+        'detail': "graph 'seed' revision changed from 7 to 0",
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/snapshot/v1',
+      'status': 409,
+    }),
+    dict({
+      'body': dict({
+        'code': 'precondition_required',
+        'detail': 'If-Match revision is required',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'PUT /v1/graphs/seed',
+      'status': 428,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+          dict({
+            'attribute': dict({
+              'condition': 'need facts',
+              'guidance': 'query narrowly',
+              'pitfalls': 'avoid the full question',
+            }),
+            'dst': 'search',
+            'relation': 'leads_to',
+            'src': 'start',
+          }),
+          dict({
+            'attribute': dict({
+              'condition': 'have facts',
+              'guidance': 'answer briefly',
+              'pitfalls': 'do not speculate',
+            }),
+            'dst': 'answer',
+            'relation': 'leads_to',
+            'src': 'search',
+          }),
+        ]),
+        'id': 'seed',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+          'answer': dict({
+            'description': '',
+            'id': 'answer',
+          }),
+          'search': dict({
+            'description': 'search the web',
+            'id': 'search',
+          }),
+          'start': dict({
+            'description': '',
+            'id': 'start',
+          }),
+        }),
+        'revision': 1,
+        'schema_version': 1,
+        'terminal_ids': list([
+          'answer',
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'PUT /v1/graphs/seed',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'conflict',
+        'detail': "graph 'seed' revision changed from 0 to 1",
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'PUT /v1/graphs/seed',
+      'status': 409,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': 'body graph id does not match path',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'PUT /v1/graphs/other',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'guidance': 'golden-guidance',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/guidance',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'seed',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+          'answer': dict({
+            'description': '',
+            'id': 'answer',
+          }),
+          'start': dict({
+            'description': '',
+            'id': 'start',
+          }),
+        }),
+        'revision': 2,
+        'schema_version': 1,
+        'terminal_ids': list([
+          'answer',
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/rollback/v1',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_found',
+        'detail': 'graph or snapshot not found',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/rollback/nope',
+      'status': 404,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'seed',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+          'answer': dict({
+            'description': '',
+            'id': 'answer',
+          }),
+          'start': dict({
+            'description': '',
+            'id': 'start',
+          }),
+        }),
+        'revision': 2,
+        'schema_version': 1,
+        'terminal_ids': list([
+          'answer',
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/seed',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_implemented',
+        'detail': 'Evolution requires an injected host EvolutionRunner; use the Python SDK or configure a job runner.',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/evolve',
+      'status': 501,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': list([
+          dict({
+            'ctx': dict({
+              'ge': 1,
+            }),
+            'input': 0,
+            'loc': list([
+              'body',
+              'k_rounds',
+            ]),
+            'msg': 'Input should be greater than or equal to 1',
+            'type': 'greater_than_equal',
+          }),
+        ]),
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/seed/evolve',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_implemented',
+        'detail': 'evolution runner is not configured',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/evolution/jobs/unknown',
+      'status': 501,
+    }),
+    dict({
+      'body': list([
+        'methodos_auth_failures_total counter',
+        'methodos_evolution_jobs gauge',
+        'methodos_evolution_worker gauge',
+        'methodos_http_request_duration_seconds histogram',
+        'methodos_http_request_duration_seconds_created gauge',
+        'methodos_http_requests_created gauge',
+        'methodos_http_requests_total counter',
+        'methodos_llm_attempts_total counter',
+      ]),
+      'request': 'GET /metrics',
+      'status': 200,
+    }),
+  ])
+# ---
+# name: TestGoldenApi.test_openapi_contract
+  dict({
+    'components': dict({
+      'schemas': dict({
+        'Attribute': dict({
+          'additionalProperties': False,
+          'description': '''
+            Textual attributes attached to every edge.
+            
+            condition: when this transition applies
+            guidance: how to proceed along this transition
+            pitfalls: what to avoid when taking this transition
+          ''',
+          'properties': dict({
+            'condition': dict({
+              'maxLength': 2000,
+              'minLength': 1,
+              'title': 'Condition',
+              'type': 'string',
+            }),
+            'guidance': dict({
+              'maxLength': 2000,
+              'minLength': 1,
+              'title': 'Guidance',
+              'type': 'string',
+            }),
+            'pitfalls': dict({
+              'maxLength': 2000,
+              'minLength': 1,
+              'title': 'Pitfalls',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'condition',
+            'guidance',
+            'pitfalls',
+          ]),
+          'title': 'Attribute',
+          'type': 'object',
+        }),
+        'Edge': dict({
+          'additionalProperties': False,
+          'description': 'A directed, attributed triplet between two procedure nodes.',
+          'properties': dict({
+            'attribute': dict({
+              '$ref': '#/components/schemas/Attribute',
+            }),
+            'dst': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'title': 'Dst',
+              'type': 'string',
+            }),
+            'relation': dict({
+              '$ref': '#/components/schemas/Relation',
+            }),
+            'src': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'title': 'Src',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'src',
+            'dst',
+            'relation',
+            'attribute',
+          ]),
+          'title': 'Edge',
+          'type': 'object',
+        }),
+        'EvolutionJobStatus': dict({
+          'additionalProperties': False,
+          'description': 'Public status returned while an evolution job is being processed.',
+          'properties': dict({
+            'detail': dict({
+              'anyOf': list([
+                dict({
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+              'title': 'Detail',
+            }),
+            'job_id': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'pattern': '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$',
+              'title': 'Job Id',
+              'type': 'string',
+            }),
+            'status': dict({
+              'maxLength': 32,
+              'minLength': 1,
+              'title': 'Status',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'job_id',
+            'status',
+          ]),
+          'title': 'EvolutionJobStatus',
+          'type': 'object',
+        }),
+        'EvolveRequest': dict({
+          'additionalProperties': False,
+          'description': '''
+            Request body for `POST /v1/graphs/{graph_id}/evolve`.
+            
+            Evolution is queued through an injected host-owned EvolutionRunner. The
+            default app has no runner and fails closed; production hosts must provide
+            a durable job implementation.
+          ''',
+          'properties': dict({
+            'k_rounds': dict({
+              'default': 10,
+              'maximum': 100.0,
+              'minimum': 1.0,
+              'title': 'K Rounds',
+              'type': 'integer',
+            }),
+          }),
+          'title': 'EvolveRequest',
+          'type': 'object',
+        }),
+        'EvolveResponse': dict({
+          'additionalProperties': False,
+          'description': 'Response body for an accepted or unavailable evolution request.',
+          'properties': dict({
+            'detail': dict({
+              'title': 'Detail',
+              'type': 'string',
+            }),
+            'job_id': dict({
+              'anyOf': list([
+                dict({
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+              'title': 'Job Id',
+            }),
+            'status': dict({
+              'anyOf': list([
+                dict({
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+              'title': 'Status',
+            }),
+          }),
+          'required': list([
+            'detail',
+          ]),
+          'title': 'EvolveResponse',
+          'type': 'object',
+        }),
+        'GraphCreateRequest': dict({
+          'additionalProperties': False,
+          'description': 'Request body for `POST /v1/graphs`.',
+          'properties': dict({
+            'from_graph_id': dict({
+              'anyOf': list([
+                dict({
+                  'maxLength': 128,
+                  'pattern': '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$',
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+              'title': 'From Graph Id',
+            }),
+            'id': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'pattern': '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$',
+              'title': 'Id',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'id',
+          ]),
+          'title': 'GraphCreateRequest',
+          'type': 'object',
+        }),
+        'GuidanceRequest': dict({
+          'additionalProperties': False,
+          'description': 'Request body for `POST /v1/graphs/{graph_id}/guidance`.',
+          'properties': dict({
+            'guidance_hops': dict({
+              'default': 2,
+              'maximum': 10.0,
+              'minimum': 0.0,
+              'title': 'Guidance Hops',
+              'type': 'integer',
+            }),
+            'query': dict({
+              'maxLength': 8000,
+              'minLength': 1,
+              'title': 'Query',
+              'type': 'string',
+            }),
+            'trajectory': dict({
+              'items': dict({
+                'maxItems': 2,
+                'minItems': 2,
+                'prefixItems': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'string',
+                  }),
+                ]),
+                'type': 'array',
+              }),
+              'title': 'Trajectory',
+              'type': 'array',
+            }),
+            'window': dict({
+              'default': 3,
+              'maximum': 20.0,
+              'minimum': 0.0,
+              'title': 'Window',
+              'type': 'integer',
+            }),
+          }),
+          'required': list([
+            'query',
+          ]),
+          'title': 'GuidanceRequest',
+          'type': 'object',
+        }),
+        'GuidanceResponse': dict({
+          'additionalProperties': False,
+          'description': 'Response body for the guidance endpoint.',
+          'properties': dict({
+            'guidance': dict({
+              'title': 'Guidance',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'guidance',
+          ]),
+          'title': 'GuidanceResponse',
+          'type': 'object',
+        }),
+        'HTTPValidationError': dict({
+          'properties': dict({
+            'detail': dict({
+              'items': dict({
+                '$ref': '#/components/schemas/ValidationError',
+              }),
+              'title': 'Detail',
+              'type': 'array',
+            }),
+          }),
+          'title': 'HTTPValidationError',
+          'type': 'object',
+        }),
+        'HealthResponse': dict({
+          'additionalProperties': False,
+          'description': 'Response body for `GET /health`.',
+          'properties': dict({
+            'status': dict({
+              'title': 'Status',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'status',
+          ]),
+          'title': 'HealthResponse',
+          'type': 'object',
+        }),
+        'Node': dict({
+          'additionalProperties': False,
+          'description': '''
+            A procedure node — an abstract action, reasoning step, skill, or task state.
+            
+            Node ids must match `^[a-zA-Z0-9_\-\.]+$` and must NOT start with `.`.
+            The leading-dot restriction prevents accidental id collisions with
+            metadata keys when nodes are flattened for persistence.
+          ''',
+          'properties': dict({
+            'description': dict({
+              'default': '',
+              'maxLength': 2000,
+              'title': 'Description',
+              'type': 'string',
+            }),
+            'id': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'pattern': '^[a-zA-Z0-9_\\-\\.]+$',
+              'title': 'Id',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'id',
+          ]),
+          'title': 'Node',
+          'type': 'object',
+        }),
+        'ProceduralGraph': dict({
+          'additionalProperties': False,
+          'description': '''
+            An editable, attributable procedural graph.
+            
+            Invariants enforced by model validators:
+            - All `terminal_ids` refer to existing nodes.
+            - All `edges[].src` and `edges[].dst` refer to existing nodes.
+            - `schema_version` is pinned to 1; migration runner deferred to v2.
+            - `revision` is a non-negative optimistic-concurrency token.
+          ''',
+          'properties': dict({
+            'edges': dict({
+              'items': dict({
+                '$ref': '#/components/schemas/Edge',
+              }),
+              'title': 'Edges',
+              'type': 'array',
+            }),
+            'id': dict({
+              'maxLength': 128,
+              'minLength': 1,
+              'title': 'Id',
+              'type': 'string',
+            }),
+            'metadata': dict({
+              'additionalProperties': True,
+              'title': 'Metadata',
+              'type': 'object',
+            }),
+            'nodes': dict({
+              'additionalProperties': dict({
+                '$ref': '#/components/schemas/Node',
+              }),
+              'title': 'Nodes',
+              'type': 'object',
+            }),
+            'revision': dict({
+              'default': 0,
+              'minimum': 0.0,
+              'title': 'Revision',
+              'type': 'integer',
+            }),
+            'schema_version': dict({
+              'const': 1,
+              'default': 1,
+              'title': 'Schema Version',
+              'type': 'integer',
+            }),
+            'terminal_ids': dict({
+              'items': dict({
+                'type': 'string',
+              }),
+              'title': 'Terminal Ids',
+              'type': 'array',
+              'uniqueItems': True,
+            }),
+          }),
+          'required': list([
+            'id',
+          ]),
+          'title': 'ProceduralGraph',
+          'type': 'object',
+        }),
+        'ReadinessResponse': dict({
+          'additionalProperties': False,
+          'description': 'Response body for `GET /ready`.',
+          'properties': dict({
+            'status': dict({
+              'title': 'Status',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'status',
+          ]),
+          'title': 'ReadinessResponse',
+          'type': 'object',
+        }),
+        'Relation': dict({
+          'description': '''
+            Edge relation types between procedure nodes.
+            
+            Values are stable wire format — do NOT rename. Adding new variants is
+            safe; renaming or removing existing ones is a breaking change.
+          ''',
+          'enum': list([
+            'leads_to',
+            'requires',
+            'replaces',
+          ]),
+          'title': 'Relation',
+          'type': 'string',
+        }),
+        'SnapshotResponse': dict({
+          'additionalProperties': False,
+          'description': 'Response returned after an operator creates a guarded snapshot.',
+          'properties': dict({
+            'graph_id': dict({
+              'title': 'Graph Id',
+              'type': 'string',
+            }),
+            'revision': dict({
+              'minimum': 0.0,
+              'title': 'Revision',
+              'type': 'integer',
+            }),
+            'tag': dict({
+              'title': 'Tag',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'graph_id',
+            'tag',
+            'revision',
+          ]),
+          'title': 'SnapshotResponse',
+          'type': 'object',
+        }),
+        'ValidationError': dict({
+          'properties': dict({
+            'ctx': dict({
+              'title': 'Context',
+              'type': 'object',
+            }),
+            'input': dict({
+              'title': 'Input',
+            }),
+            'loc': dict({
+              'items': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'integer',
+                  }),
+                ]),
+              }),
+              'title': 'Location',
+              'type': 'array',
+            }),
+            'msg': dict({
+              'title': 'Message',
+              'type': 'string',
+            }),
+            'type': dict({
+              'title': 'Error Type',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'loc',
+            'msg',
+            'type',
+          ]),
+          'title': 'ValidationError',
+          'type': 'object',
+        }),
+      }),
+    }),
+    'info': dict({
+      'title': 'methodos',
+      'version': '0.1.0',
+    }),
+    'openapi': '3.1.0',
+    'paths': dict({
+      '/health': dict({
+        'get': dict({
+          'operationId': 'health_health_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HealthResponse',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Health',
+        }),
+      }),
+      '/ready': dict({
+        'get': dict({
+          'description': 'Report whether the configured repository can accept traffic.',
+          'operationId': 'ready_ready_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ReadinessResponse',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Ready',
+        }),
+      }),
+      '/v1/evolution/jobs/{job_id}': dict({
+        'get': dict({
+          'description': 'Return status for a host-owned evolution job.',
+          'operationId': 'evolution_job_status_v1_evolution_jobs__job_id__get',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'job_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Job Id',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/EvolutionJobStatus',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Evolution Job Status',
+        }),
+      }),
+      '/v1/graphs': dict({
+        'post': dict({
+          'operationId': 'create_graph_v1_graphs_post',
+          'requestBody': dict({
+            'content': dict({
+              'application/json': dict({
+                'schema': dict({
+                  '$ref': '#/components/schemas/GraphCreateRequest',
+                }),
+              }),
+            }),
+            'required': True,
+          }),
+          'responses': dict({
+            '201': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ProceduralGraph',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Create Graph',
+        }),
+      }),
+      '/v1/graphs/{graph_id}': dict({
+        'get': dict({
+          'operationId': 'get_graph_v1_graphs__graph_id__get',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ProceduralGraph',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Get Graph',
+        }),
+        'put': dict({
+          'description': 'Compare-and-swap a graph using its integer `If-Match` revision.',
+          'operationId': 'update_graph_v1_graphs__graph_id__put',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'If-Match',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'If-Match',
+              }),
+            }),
+          ]),
+          'requestBody': dict({
+            'content': dict({
+              'application/json': dict({
+                'schema': dict({
+                  '$ref': '#/components/schemas/ProceduralGraph',
+                }),
+              }),
+            }),
+            'required': True,
+          }),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ProceduralGraph',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Update Graph',
+        }),
+      }),
+      '/v1/graphs/{graph_id}/evolve': dict({
+        'post': dict({
+          'operationId': 'evolve_graph_v1_graphs__graph_id__evolve_post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'requestBody': dict({
+            'content': dict({
+              'application/json': dict({
+                'schema': dict({
+                  '$ref': '#/components/schemas/EvolveRequest',
+                }),
+              }),
+            }),
+            'required': True,
+          }),
+          'responses': dict({
+            '202': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/EvolveResponse',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Evolve Graph',
+        }),
+      }),
+      '/v1/graphs/{graph_id}/guidance': dict({
+        'post': dict({
+          'operationId': 'get_guidance_v1_graphs__graph_id__guidance_post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'requestBody': dict({
+            'content': dict({
+              'application/json': dict({
+                'schema': dict({
+                  '$ref': '#/components/schemas/GuidanceRequest',
+                }),
+              }),
+            }),
+            'required': True,
+          }),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/GuidanceResponse',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Get Guidance',
+        }),
+      }),
+      '/v1/graphs/{graph_id}/rollback/{tag}': dict({
+        'post': dict({
+          'description': 'Restore a named graph snapshot with optimistic concurrency control.',
+          'operationId': 'rollback_graph_v1_graphs__graph_id__rollback__tag__post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'path',
+              'name': 'tag',
+              'required': True,
+              'schema': dict({
+                'title': 'Tag',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'If-Match',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'If-Match',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ProceduralGraph',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Rollback Graph',
+        }),
+      }),
+      '/v1/graphs/{graph_id}/snapshot/{tag}': dict({
+        'post': dict({
+          'description': 'Create an operator-only snapshot guarded by the current revision.',
+          'operationId': 'snapshot_graph_v1_graphs__graph_id__snapshot__tag__post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'graph_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Graph Id',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'path',
+              'name': 'tag',
+              'required': True,
+              'schema': dict({
+                'title': 'Tag',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'If-Match',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'If-Match',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '201': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/SnapshotResponse',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Snapshot Graph',
+        }),
+      }),
+    }),
+  })
+# ---
+# name: TestGoldenApi.test_tenant_session
+  list([
+    dict({
+      'body': dict({
+        'status': 'ok',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /health',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'unauthorized',
+        'detail': 'missing or invalid API key',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 401,
+    }),
+    dict({
+      'body': dict({
+        'code': 'unauthorized',
+        'detail': 'missing or invalid API key',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 401,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 201,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'not_found',
+        'detail': 'graph not found',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 404,
+    }),
+    dict({
+      'body': dict({
+        'code': 'forbidden',
+        'detail': 'writer role is required',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs',
+      'status': 403,
+    }),
+    dict({
+      'body': dict({
+        'detail': 'evolution queued',
+        'job_id': '<uuid>',
+        'status': 'queued',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/shared/evolve',
+      'status': 202,
+    }),
+    dict({
+      'body': dict({
+        'detail': 'evolution queued',
+        'job_id': '<uuid>',
+        'status': 'queued',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/shared/evolve',
+      'status': 202,
+    }),
+    dict({
+      'body': dict({
+        'code': 'conflict',
+        'detail': 'idempotency key was used for a different request',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/shared/evolve',
+      'status': 409,
+    }),
+    dict({
+      'body': dict({
+        'code': 'invalid_request',
+        'detail': 'invalid Idempotency-Key',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'POST /v1/graphs/shared/evolve',
+      'status': 422,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'edges': list([
+        ]),
+        'id': 'shared',
+        'metadata': dict({
+        }),
+        'nodes': dict({
+        }),
+        'revision': 0,
+        'schema_version': 1,
+        'terminal_ids': list([
+        ]),
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 200,
+    }),
+    dict({
+      'body': dict({
+        'code': 'rate_limited',
+        'detail': 'rate limit exceeded',
+        'request_id': '<uuid>',
+      }),
+      'headers': dict({
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'retry-after': '60',
+        'x-content-type-options': 'nosniff',
+      }),
+      'request': 'GET /v1/graphs/shared',
+      'status': 429,
+    }),
+  ])
+# ---
