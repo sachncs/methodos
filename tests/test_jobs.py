@@ -234,7 +234,7 @@ class TestSQLiteEvolutionJobStore:
                 executed.append(claimed.job_id)
 
         worker = EvolutionJobWorker(store, Executor())
-        await worker._execute_with_lease(job)
+        await worker.execute_with_lease(job)
         assert executed == [job.job_id]
 
     async def test_worker_refreshes_heartbeat_during_nonleased_execution(
@@ -250,7 +250,7 @@ class TestSQLiteEvolutionJobStore:
                 await asyncio.sleep(0.05)
 
         worker = EvolutionJobWorker(store, SlowExecutor())
-        execution = asyncio.create_task(worker._execute_with_lease(job))
+        execution = asyncio.create_task(worker.execute_with_lease(job))
         await asyncio.sleep(0.01)
         heartbeat = worker.health().last_heartbeat
         await execution
