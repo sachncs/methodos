@@ -1,0 +1,287 @@
+---
+import { PAPER, loadReproduction } from "../lib/results";
+import { url } from "../lib/site";
+
+const repro = loadReproduction();
+const { guided, baseline } = PAPER.arms;
+const metrics = [
+  { key: "em" as const, name: "Exact match (EM)" },
+  { key: "f1" as const, name: "F1" },
+];
+const fmt = (v: number) => v.toFixed(2);
+const signed = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
+---
+<div class="results">
+  <article class="card" aria-labelledby="paper-results-title">
+    <header>
+      <p class="tag">Paper-reported · not reproduced by this package</p>
+      <h3 id="paper-results-title">{PAPER.benchmark}, {PAPER.table} of the paper</h3>
+    </header>
+    <div class="tiles">
+      {metrics.map(({ key, name }) => (
+        <div class="tile">
+          <p class="metric">{name}</p>
+          <p class="delta">{signed(guided[key] - baseline[key])} <span>points</span></p>
+          <div class="bars" aria-hidden="true">
+            {[guided, baseline].map((arm, i) => (
+              <div class:list={["bar-row", i === 0 ? "bar-row--guided" : "bar-row--base"]}>
+                <span class="bar-label">{i === 0 ? "with evolved graph" : "unguided"}</span>
+                <span class="bar-track"><span class="bar" style={`width:${arm[key]}%`} /></span>
+                <span class="bar-value">{fmt(arm[key])}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+    <div class="table-wrap" role="region" aria-label="Paper-reported HotpotQA scores" tabindex="0">
+      <table>
+        <caption class="visually-hidden">HotpotQA scores reported in {PAPER.table} of the paper</caption>
+        <thead>
+          <tr><th scope="col">Setting</th><th scope="col">EM</th><th scope="col">F1</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">{guided.label}</th><td>{fmt(guided.em)}</td><td>{fmt(guided.f1)}</td></tr>
+          <tr><th scope="row">{baseline.label}</th><td>{fmt(baseline.em)}</td><td>{fmt(baseline.f1)}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="source">
+      Source: <a href={PAPER.url}>{PAPER.citation}</a> These are the paper’s numbers. This package has not
+      reproduced them.
+    </p>
+  </article>
+
+  <article class="card" aria-labelledby="repro-title">
+    <header>
+      <p class="tag tag--repo">Reproduced with this repository</p>
+      <h3 id="repro-title">{repro ? repro.benchmark : "Reproduction"}</h3>
+    </header>
+    {repro ? (
+      <>
+        <dl class="meta">
+          <div><dt>Model</dt><dd>{repro.model}</dd></div>
+          <div><dt>Tasks</dt><dd>{repro.n}</dd></div>
+          <div><dt>Seeds</dt><dd>{repro.seeds.join(", ")}</dd></div>
+          {repro.date && <div><dt>Date</dt><dd>{repro.date}</dd></div>}
+        </dl>
+        <div class="table-wrap" role="region" aria-label="Reproduced scores" tabindex="0">
+          <table>
+            <thead>
+              <tr><th scope="col">Arm</th><th scope="col">EM</th><th scope="col">F1</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">With procedural graph</th><td>{fmt(repro.with_pg.em)}</td><td>{fmt(repro.with_pg.f1)}</td></tr>
+              <tr><th scope="row">Without procedural graph</th><td>{fmt(repro.without_pg.em)}</td><td>{fmt(repro.without_pg.f1)}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="delta-line">
+          ΔEM {signed(repro.delta.em)} (95% CI {fmt(repro.delta.em_ci95[0])} to {fmt(repro.delta.em_ci95[1])})
+          {repro.delta.f1 !== undefined && <> · ΔF1 {signed(repro.delta.f1)}</>}
+        </p>
+        {repro.notes && <p class="source">{repro.notes}</p>}
+        {repro.commit && <p class="source">Commit <code>{repro.commit}</code></p>}
+      </>
+    ) : (
+      <div class="empty">
+        <p class="empty-title">No reproduction published yet.</p>
+        <p>
+          The repository ships a paired with/without-graph HotpotQA harness. Results will appear here when a run
+          is committed to <code>eval/results/hotpotqa.json</code>.
+        </p>
+        <a class="button button--ghost" href={url("docs/evaluation/")}>Read the evaluation guide <span aria-hidden="true">→</span></a>
+      </div>
+    )}
+  </article>
+</div>
+
+<style>
+  .results {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 16px;
+    margin-top: 40px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 24px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .tag {
+    display: inline-block;
+    margin: 0;
+    padding: 4px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    color: var(--ink-2);
+    font: 600 var(--text-xs) / 1.4 var(--font-sans);
+  }
+  .tag--repo {
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+  }
+  h3 {
+    margin: 10px 0 0;
+    font-size: 1.25rem;
+    letter-spacing: -0.015em;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .tile {
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--paper);
+  }
+  .metric {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .delta {
+    margin: 4px 0 12px;
+    color: var(--ink);
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .delta span {
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .bars {
+    display: grid;
+    gap: 8px;
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "label value" "track track";
+    gap: 3px 8px;
+    font-size: var(--text-xs);
+  }
+  .bar-label {
+    grid-area: label;
+    color: var(--ink-2);
+  }
+  .bar-value {
+    grid-area: value;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .bar-track {
+    grid-area: track;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--paper-3);
+  }
+  .bar {
+    display: block;
+    height: 100%;
+    border-radius: 4px;
+  }
+  .bar-row--guided .bar {
+    background: var(--ink);
+  }
+  .bar-row--base .bar {
+    background: var(--bar-muted, #858680);
+  }
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+  }
+  th,
+  td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+  }
+  td {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  thead th {
+    background: var(--paper-2);
+  }
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  tbody th {
+    font-weight: 500;
+  }
+  .source {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+  .source a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--accent-text);
+    text-underline-offset: 3px;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+  .meta dt {
+    color: var(--muted);
+  }
+  .meta dd {
+    margin: 0;
+    font-weight: 600;
+  }
+  .delta-line {
+    margin: 0;
+    font-weight: 600;
+  }
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 20px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--paper);
+    color: var(--ink-2);
+  }
+  .empty p {
+    margin: 0;
+  }
+  .empty-title {
+    color: var(--ink);
+    font-weight: 650;
+  }
+  @media (max-width: 1023px) {
+    .results {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 520px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -2,6 +2,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import CodeBlock from "../components/CodeBlock.astro";
 import GraphDemo from "../components/GraphDemo.astro";
+import Results from "../components/Results.astro";
 import { REPO, REPO_BLOB, url } from "../lib/site";
 
 const install = 'pip install "git+https://github.com/sachncs/methodos"';
@@ -236,7 +237,21 @@ const resources = [
     </div>
   </section>
 
-  <section id="when" class="section section--alt" aria-labelledby="when-title">
+  <section id="results" class="section section--alt" aria-labelledby="results-title">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="eyebrow">Results</p>
+        <h2 id="results-title">What the paper reports — and what we have reproduced.</h2>
+        <p class="lede">
+          The numbers below come from the research paper this package implements. They are not measurements of
+          this package. Reproductions run with the in-repo harness are shown separately.
+        </p>
+      </header>
+      <Results />
+    </div>
+  </section>
+
+  <section id="when" class="section" aria-labelledby="when-title">
     <div class="wrap">
       <header class="section-head">
         <p class="eyebrow">When to use it</p>
@@ -255,7 +270,7 @@ const resources = [
     </div>
   </section>
 
-  <section id="resources" class="section" aria-labelledby="resources-title">
+  <section id="resources" class="section section--alt" aria-labelledby="resources-title">
     <div class="wrap">
       <header class="section-head">
         <p class="eyebrow">Resources</p>
