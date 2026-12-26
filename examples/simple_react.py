@@ -16,14 +16,14 @@ import asyncio
 from pydantic import BaseModel
 
 from methodos.adapter import AgentState, PGAdapter, Solver
-from methodos.llm import LiteLLMClient
-from methodos.schema import (
+from methodos.domain.schema import (
     Attribute,
     Edge,
     Node,
     ProceduralGraph,
     Relation,
 )
+from methodos.llm import LiteLLMClient
 
 
 class LocalAgent:

@@ -11,13 +11,13 @@ import methodos
 PUBLIC_MODULES = (
     "methodos.adapter",
     "methodos.evolution",
-    "methodos.graph",
+    "methodos.domain.graph",
     "methodos.guidance",
     "methodos.jobs",
     "methodos.llm",
     "methodos.migrations",
     "methodos.repo",
-    "methodos.schema",
+    "methodos.domain.schema",
     "methodos.service",
 )
 

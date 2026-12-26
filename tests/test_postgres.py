@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.jobs import (
     EvolutionJob,
     EvolutionJobCounts,
@@ -43,7 +44,6 @@ from methodos.repo import (
     Task,
     Trajectory,
 )
-from methodos.schema import Node, ProceduralGraph
 
 POSTGRES_DSN = os.environ.get("METHODOS_POSTGRES_TEST_DSN", "")
 TEST_PREFIX = "pytest-"

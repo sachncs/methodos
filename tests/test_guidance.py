@@ -7,6 +7,13 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from methodos.domain.schema import (
+    Attribute,
+    Edge,
+    Node,
+    ProceduralGraph,
+    Relation,
+)
 from methodos.guidance import (
     GUIDANCE_SYSTEM_PROMPT,
     format_graph_for_prompt,
@@ -14,13 +21,6 @@ from methodos.guidance import (
     generate_guidance,
 )
 from methodos.llm import LLMClient
-from methodos.schema import (
-    Attribute,
-    Edge,
-    Node,
-    ProceduralGraph,
-    Relation,
-)
 
 
 def make_graph() -> ProceduralGraph:

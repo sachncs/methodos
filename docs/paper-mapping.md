@@ -6,12 +6,12 @@ Each paper section is implemented at the following location.
 
 | Paper section | Subject | Implementation |
 |---|---|---|
-| §3.1 | Formal representation (Relation, Attribute, Node, Edge, ProceduralGraph, Edit) | `methodos/schema.py` |
-| §3.2 | `Match(a, V)` | `methodos/graph.py::match_node` |
-| §3.2 | Neighborhood extraction | `methodos/graph.py::neighborhood` |
+| §3.1 | Formal representation (Relation, Attribute, Node, Edge, ProceduralGraph, Edit) | `methodos/domain/schema.py` |
+| §3.2 | `Match(a, V)` | `methodos/domain/graph.py::match_node` |
+| §3.2 | Neighborhood extraction | `methodos/domain/graph.py::neighborhood` |
 | §3.2 | `generate_guidance` (paper Eq. 2) | `methodos/guidance.py::generate_guidance` |
 | §3.2 | `w=3` trajectory window | `methodos/guidance.py::format_trajectory_window` |
-| §3.2 | `h=2` neighborhood radius | `methodos/graph.py::neighborhood` (default `h=2`) |
+| §3.2 | `h=2` neighborhood radius | `methodos/domain/graph.py::neighborhood` (default `h=2`) |
 | §3.3 step 1 | Diagnostic rollout | `methodos/evolution.py::run_rollout` + `_collect_diagnostic_traces` |
 | §3.3 step 2 | Refiner LLM | `methodos/evolution.py::propose_edits` + `REFINER_SYSTEM_PROMPT` |
 | §3.3 step 3 | Validate candidate | `methodos/evolution.py::validate_candidate` |
@@ -30,11 +30,11 @@ Each paper section is implemented at the following location.
 
 | Paper symbol | Python name | Location |
 |---|---|---|
-| `G` (procedural graph) | `ProceduralGraph` | `methodos/schema.py` |
-| `N` (set of nodes) | `graph.nodes` (dict) | `methodos/schema.py` |
-| `E` (set of edges) | `graph.edges` (list) | `methodos/schema.py` |
-| `T` (set of terminals) | `graph.terminal_ids` (set) | `methodos/schema.py` |
-| `a` (action name) | string passed to `match_node` | `methodos/graph.py` |
+| `G` (procedural graph) | `ProceduralGraph` | `methodos/domain/schema.py` |
+| `N` (set of nodes) | `graph.nodes` (dict) | `methodos/domain/schema.py` |
+| `E` (set of edges) | `graph.edges` (list) | `methodos/domain/schema.py` |
+| `T` (set of terminals) | `graph.terminal_ids` (set) | `methodos/domain/schema.py` |
+| `a` (action name) | string passed to `match_node` | `methodos/domain/graph.py` |
 | `V` (nodes dict) | `graph.nodes` | — |
 | `h` (neighborhood hops) | `guidance_hops` parameter | `methodos/adapter.py` |
 | `w` (trajectory window) | `trajectory_window` parameter | `methodos/adapter.py` |
@@ -50,8 +50,8 @@ Each paper section is implemented at the following location.
 
 | Paper claim | Where in code |
 |---|---|
-| Procedural graphs are the procedural counterpart of knowledge graphs | `methodos/schema.py::ProceduralGraph` (typed triplets, same shape as a KG minus literal values) |
-| `Match(a, V)` does exact-string matching | `methodos/graph.py::match_node` |
+| Procedural graphs are the procedural counterpart of knowledge graphs | `methodos/domain/schema.py::ProceduralGraph` (typed triplets, same shape as a KG minus literal values) |
+| `Match(a, V)` does exact-string matching | `methodos/domain/graph.py::match_node` |
 | `generate_guidance` is paper Eq. 2 | `methodos/guidance.py::generate_guidance` (locate done by caller; extract+generate done here) |
 | Self-evolution follows Algorithm 1 | `methodos/evolution.py::EvolutionEngine.run` |
 | Rejection memory is bounded FIFO | `methodos/evolution.py::RejectionMemory` (uses `collections.deque(maxlen=...)`) |

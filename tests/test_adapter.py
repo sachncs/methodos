@@ -10,7 +10,7 @@ from methodos.adapter import (
     PGAdapter,
     Solver,
 )
-from methodos.graph import match_node, neighborhood
+from methodos.domain.graph import match_node, neighborhood
 from tests.conftest import (
     ScriptedLLM,
     SequenceSolver,
@@ -311,7 +311,7 @@ class TestPGAdapterStep:
 
 
 class TestMatchNodeIntegration:
-    """Smoke test that adapter uses `match_node` from `methodos.graph`."""
+    """Smoke test that adapter uses `match_node` from `methodos.domain.graph`."""
 
     def test_match_node_called_with_last_action(self) -> None:
         graph = make_sample_graph()

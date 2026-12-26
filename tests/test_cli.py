@@ -14,13 +14,13 @@ import pytest
 from typer.testing import CliRunner
 
 from methodos.cli import cli
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.repo import (
     FilesystemRepository,
     SQLiteRepository,
     Task,
     Trajectory,
 )
-from methodos.schema import Node, ProceduralGraph
 
 
 @pytest.fixture

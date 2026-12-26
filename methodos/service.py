@@ -5,7 +5,7 @@ Engineering notes:
   inside it (routers, lifespan, dependencies). This is the standard
   FastAPI pattern for testable apps.
 - HTTP request/response models live in this module as Pydantic DTOs,
-  distinct from the domain models in `methodos.schema`.
+  distinct from the domain models in `methodos.domain.schema`.
 - No module-level globals except `app = create_app()` for the uvicorn
   entry point.
 - Lifespan wires the configured `repo` and `llm` into `app.state`.
@@ -41,7 +41,8 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Message
 
 from methodos import __version__
-from methodos.graph import match_node, neighborhood
+from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import generate_guidance
 from methodos.jobs import (
     EvolutionJobMetricsStore,
@@ -71,7 +72,6 @@ from methodos.repo import (
     build_repository,
     validate_storage_component,
 )
-from methodos.schema import ProceduralGraph
 
 logger = logging.getLogger(__name__)
 structured_logger = structlog.get_logger("methodos.service")

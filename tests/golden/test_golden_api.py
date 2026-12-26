@@ -11,9 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from syrupy.assertion import SnapshotAssertion
 
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.jobs import SQLiteEvolutionJobStore, StoreBackedEvolutionRunner
 from methodos.repo import SQLiteRepository
-from methodos.schema import Node, ProceduralGraph
 from methodos.service import create_app
 from tests.conftest import ScriptedLLM
 from tests.golden.normalizer import GoldenNormalizer

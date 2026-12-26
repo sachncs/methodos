@@ -35,8 +35,8 @@ import pytest
 from eval.hotpotqa.solver import HotpotQASolver, echo_search
 from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQATask, load_tasks
 from methodos.adapter import AgentState, PGAdapter
+from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.llm import LiteLLMClient, LLMClient
-from methodos.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 
 # ---------------------------------------------------------------------------
 # Skipping helpers

@@ -19,7 +19,7 @@ import logging
 from collections import deque
 from collections.abc import Iterable, Sequence
 
-from methodos.schema import (
+from methodos.domain.schema import (
     Edge,
     Edit,
     EditAddEdge,

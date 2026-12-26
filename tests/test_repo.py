@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import methodos.repo as repo_module
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.migrations import Migration, MigrationError, MigrationRunner
 from methodos.repo import (
     BackupRepository,
@@ -34,7 +35,6 @@ from methodos.repo import (
     tail_tokens,
     validate_storage_component,
 )
-from methodos.schema import Node, ProceduralGraph
 
 
 def make_trajectory(query: str, score: float = 1.0) -> Trajectory:

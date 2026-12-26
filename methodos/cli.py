@@ -28,9 +28,9 @@ from typing import Annotated
 import typer
 import uvicorn
 
+from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
 from methodos.repo import BackupRepository, Repository, Task, build_repository
-from methodos.schema import ProceduralGraph
 
 logger = logging.getLogger(__name__)
 

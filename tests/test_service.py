@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 from starlette.types import Message, Receive, Scope, Send
 
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.jobs import (
     EvolutionJob,
     EvolutionJobWorker,
@@ -29,7 +30,6 @@ from methodos.repo import (
     Task,
     Trajectory,
 )
-from methodos.schema import Node, ProceduralGraph
 from methodos.service import (
     EvolutionJobStatus,
     EvolveResponse,

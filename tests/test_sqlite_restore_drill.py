@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from methodos.domain.schema import ProceduralGraph
 from methodos.repo import SQLiteRepository
-from methodos.schema import ProceduralGraph
 from scripts.sqlite_restore_drill import SqliteRestoreDrill
 
 

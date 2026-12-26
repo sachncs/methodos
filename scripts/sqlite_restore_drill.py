@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from methodos.domain.schema import Node, ProceduralGraph
 from methodos.repo import SQLiteRepository
-from methodos.schema import Node, ProceduralGraph
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

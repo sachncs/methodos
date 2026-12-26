@@ -19,8 +19,8 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
+from methodos.domain.schema import ProceduralGraph
 from methodos.llm import LLMClient
-from methodos.schema import ProceduralGraph
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ async def generate_guidance(
 
     Implements the "extract → generate" half of the locate→extract→generate
     pipeline. `locate` is performed by the caller (typically
-    `methodos.graph.match_node`) so the graph passed here is already the
+    `methodos.domain.graph.match_node`) so the graph passed here is already the
     localized subgraph (or the full graph as fallback per paper §3.2).
     """
     graph_text = format_graph_for_prompt(graph)

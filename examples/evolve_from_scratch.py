@@ -17,16 +17,16 @@ import asyncio
 import logging
 
 from methodos.adapter import AgentState, Solver
-from methodos.evolution import EvolutionEngine
-from methodos.llm import LiteLLMClient
-from methodos.repo import Task, build_repository
-from methodos.schema import (
+from methodos.domain.schema import (
     Attribute,
     Edge,
     Node,
     ProceduralGraph,
     Relation,
 )
+from methodos.evolution import EvolutionEngine
+from methodos.llm import LiteLLMClient
+from methodos.repo import Task, build_repository
 
 
 class LocalAgent:

@@ -48,8 +48,8 @@ try:
 except ImportError:  # pragma: no cover - exercised by the production image
     sqlite_vec = None
 
+from methodos.domain.schema import ProceduralGraph
 from methodos.migrations import Migration, MigrationRunner
-from methodos.schema import ProceduralGraph
 
 logger = logging.getLogger(__name__)
 

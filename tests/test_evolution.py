@@ -12,6 +12,16 @@ from pydantic import BaseModel
 
 import methodos.evolution as ev_mod
 from methodos.adapter import Solver
+from methodos.domain.schema import (
+    Attribute,
+    Edge,
+    EditAddEdge,
+    EditAddNode,
+    EditDeleteNode,
+    Node,
+    ProceduralGraph,
+    Relation,
+)
 from methodos.evolution import (
     REFINER_SYSTEM_PROMPT,
     TERMINATE_FAILURE,
@@ -30,16 +40,6 @@ from methodos.evolution import (
 )
 from methodos.llm import LLMClient
 from methodos.repo import SQLiteRepository, Task, Trajectory
-from methodos.schema import (
-    Attribute,
-    Edge,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteNode,
-    Node,
-    ProceduralGraph,
-    Relation,
-)
 from tests.conftest import (
     InMemoryRepository,
     ScriptedLLM,

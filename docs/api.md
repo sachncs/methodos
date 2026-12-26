@@ -35,10 +35,10 @@ When `METHODOS_TENANT_KEYS` is configured, clients authenticate with their
 tenant's `X-API-Key`. The service derives the tenant from the key and scopes
 graph storage to that tenant; `X-Tenant-ID`, if supplied, must match it.
 
-## `methodos.schema` — Data Models
+## `methodos.domain.schema` — Data Models
 
 ```python
-from methodos.schema import (
+from methodos.domain.schema import (
     Relation,  # LEADS_TO, REQUIRES, REPLACES (StrEnum)
     Attribute,  # condition, guidance, pitfalls (all required, max 2000 chars)
     Node,  # id (pattern), description
@@ -56,7 +56,7 @@ from methodos.schema import (
 All models use `ConfigDict(extra="forbid")`. `ProceduralGraph` uses
 `validate_assignment=True` so attribute reassignment re-runs validators.
 
-## `methodos.graph` — Algorithms
+## `methodos.domain.graph` — Algorithms
 
 ```python
 def match_node(action_name: str, nodes: dict[str, Node]) -> str | None

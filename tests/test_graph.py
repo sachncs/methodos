@@ -1,4 +1,4 @@
-"""Tests for `methodos.graph` pure functions."""
+"""Tests for `methodos.domain.graph` pure functions."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from methodos.graph import (
+from methodos.domain.graph import (
     StructuralIssue,
     adjacency,
     apply_edits,
@@ -22,7 +22,7 @@ from methodos.graph import (
     neighborhood,
     validate,
 )
-from methodos.schema import (
+from methodos.domain.schema import (
     Attribute,
     Edge,
     Edit,

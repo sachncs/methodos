@@ -1,4 +1,4 @@
-"""Tests for `methodos.schema` Pydantic models."""
+"""Tests for `methodos.domain.schema` Pydantic models."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import ClassVar
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from methodos.schema import (
+from methodos.domain.schema import (
     Attribute,
     Edge,
     Edit,

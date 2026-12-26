@@ -28,15 +28,15 @@ import pytest
 from pydantic import BaseModel
 
 from methodos.adapter import AgentState, GuidanceCache
-from methodos.llm import LLMClient
-from methodos.repo import EvolutionEvent, GraphRevisionConflictError, Trajectory
-from methodos.schema import (
+from methodos.domain.schema import (
     Attribute,
     Edge,
     Node,
     ProceduralGraph,
     Relation,
 )
+from methodos.llm import LLMClient
+from methodos.repo import EvolutionEvent, GraphRevisionConflictError, Trajectory
 
 # Modules that import the optional `eval` extra are skipped at collection
 # time when it is not installed, so `pytest` works with only `[dev]`.

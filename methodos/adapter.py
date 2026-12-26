@@ -21,10 +21,10 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from methodos.graph import match_node, neighborhood
+from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import generate_guidance
 from methodos.llm import LLMClient
-from methodos.schema import ProceduralGraph
 
 logger = logging.getLogger(__name__)
 

@@ -30,8 +30,17 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from methodos.adapter import PGAdapter, Solver
-from methodos.graph import apply_edits
-from methodos.graph import validate as graph_validate
+from methodos.domain.graph import apply_edits
+from methodos.domain.graph import validate as graph_validate
+from methodos.domain.schema import (
+    Edit,
+    EditAddEdge,
+    EditAddNode,
+    EditDeleteEdge,
+    EditDeleteNode,
+    EditUpdateAttr,
+    ProceduralGraph,
+)
 from methodos.llm import LLMClient
 from methodos.repo import (
     EvolutionAuditRepository,
@@ -40,15 +49,6 @@ from methodos.repo import (
     Task,
     Trajectory,
     VersionedRepository,
-)
-from methodos.schema import (
-    Edit,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteEdge,
-    EditDeleteNode,
-    EditUpdateAttr,
-    ProceduralGraph,
 )
 
 logger = logging.getLogger(__name__)

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
+from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.jobs import SQLiteEvolutionJobStore
 from methodos.llm import SQLiteCircuitBreaker, SQLiteTokenBudget
 from methodos.repo import (
@@ -21,7 +22,6 @@ from methodos.repo import (
     Task,
     Trajectory,
 )
-from methodos.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from tests.golden.normalizer import GoldenNormalizer
 
 
