@@ -13,7 +13,7 @@ import litellm
 import pytest
 from pydantic import BaseModel
 
-import methodos.llm as llm_module
+import methodos.llm.client as client_module
 from methodos.llm import (
     AsyncCircuitBreaker,
     BudgetExceededError,
@@ -540,7 +540,7 @@ def patched_litellm(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]
             return response
         return {"choices": [{"message": {"content": "default"}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
     yield state
 
 
@@ -685,7 +685,7 @@ async def test_litellm_complete_retries_on_transient_failure(
             raise RuntimeError(f"transient {call_count['n']}")
         return {"choices": [{"message": {"content": "recovered"}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
 
     client = LiteLLMClient(model="gpt-4o-mini", max_retries=3)
     out = await client.complete(system="s", user="u")
@@ -711,7 +711,7 @@ async def test_litellm_complete_honors_bounded_retry_after_hint(
             raise error
         return {"choices": [{"message": {"content": "recovered"}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     client = LiteLLMClient(
         model="gpt-4o-mini",
@@ -732,7 +732,7 @@ async def test_litellm_complete_raises_llm_error_after_exhausting_retries(
     async def recorded_acompletion(**kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("always fails")
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
 
     client = LiteLLMClient(model="gpt-4o-mini", max_retries=2)
     with pytest.raises(LLMError) as excinfo:
@@ -764,7 +764,7 @@ async def test_litellm_complete_does_not_retry_on_programmatic_error(
         # Return a content payload that is NOT a string → triggers LLMError.
         return {"choices": [{"message": {"content": 42}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
 
     client = LiteLLMClient(model="gpt-4o-mini", max_retries=5)
     with pytest.raises(LLMError, match="expected str content"):
@@ -784,7 +784,7 @@ async def test_litellm_complete_does_not_retry_permanent_provider_error(
         call_count["n"] += 1
         raise UnauthorizedError("bad key")
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(recorded_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(recorded_acompletion))
     client = LiteLLMClient(model="gpt-4o-mini", max_retries=5)
     with pytest.raises(LLMError, match="non-retryable"):
         await client.complete(system="s", user="u")
@@ -808,7 +808,7 @@ async def test_litellm_complete_enforces_timeout_at_client_boundary(
         await asyncio.Event().wait()
         return {"choices": [{"message": {"content": "never"}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(hanging_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(hanging_acompletion))
     client = LiteLLMClient(model="gpt-4o-mini", timeout_seconds=0.01, max_retries=0)
     with pytest.raises(LLMError, match="exceeded its total timeout"):
         await client.complete(system="s", user="u")
@@ -825,7 +825,7 @@ async def test_litellm_total_timeout_includes_retry_backoff(
         calls += 1
         raise RuntimeError("transient provider failure")
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(failing_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(failing_acompletion))
     client = LiteLLMClient(
         model="gpt-4o-mini",
         timeout_seconds=0.02,
@@ -849,7 +849,7 @@ async def test_litellm_complete_propagates_cancellation(
         await asyncio.Event().wait()
         return {"choices": [{"message": {"content": "never"}}]}
 
-    monkeypatch.setattr(llm_module, "litellm", LitellmModuleDouble(cancellable_acompletion))
+    monkeypatch.setattr(client_module, "litellm", LitellmModuleDouble(cancellable_acompletion))
     client = LiteLLMClient(model="gpt-4o-mini", timeout_seconds=60.0, max_retries=0)
     task = asyncio.create_task(client.complete(system="s", user="u"))
     await started.wait()
