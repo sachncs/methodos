@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+import uvicorn
 from typer.testing import CliRunner
 
 from methodos.cli import cli
@@ -27,62 +28,75 @@ from methodos.storage import (
 class RecordingEvaluation:
     """Stand-in for `HotpotQAEvaluation` that records its configuration."""
 
-    calls: ClassVar[dict[str, object]] = {}
+    calls: ClassVar[list[dict[str, object]]] = []
 
     def __init__(self, **kwargs: object) -> None:
-        RecordingEvaluation.calls.update(kwargs)
+        self.kwargs = kwargs
 
     async def execute(self) -> None:
-        """Do nothing; the real evaluation needs network and an LLM."""
+        RecordingEvaluation.calls.append(self.kwargs)
 
 
-@pytest.fixture
-def runner() -> CliRunner:
-    """Typer's CliRunner for invoking subcommands."""
-    return CliRunner()
+class RecordingServer:
+    """Stand-in for `uvicorn.run` that records its arguments."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def __call__(self, *args: object, **kwargs: object) -> None:
+        self.calls.append((args, kwargs))
 
 
-@pytest.fixture
-def seeded_filesystem_repo(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> FilesystemRepository:
-    """Filesystem repo seeded with one graph; PGRAPH_HOME set."""
-    monkeypatch.setenv("PGRAPH_HOME", str(tmp_path / "home"))
-    repo = FilesystemRepository(root=tmp_path / "home")
-    graph = ProceduralGraph(
-        id="g",
-        nodes={"start": Node(id="start"), "answer": Node(id="answer")},
-        terminal_ids={"answer"},
-    )
-    asyncio.run(repo.save_graph(graph))
-    # Also append one trajectory for replay tests
-    asyncio.run(
-        repo.append_trajectory(
-            "g",
-            "train",
-            Trajectory(task=Task(query="tq"), steps=(("a", "b"),), score=0.7),
+class CliTestCase:
+    """Base class providing the CLI runner and seeded repositories."""
+
+    @pytest.fixture
+    def runner(self) -> CliRunner:
+        """Typer's CliRunner for invoking subcommands."""
+        return CliRunner()
+
+    @pytest.fixture
+    def seeded_filesystem_repo(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> FilesystemRepository:
+        """Filesystem repo seeded with one graph; PGRAPH_HOME set."""
+        monkeypatch.setenv("PGRAPH_HOME", str(tmp_path / "home"))
+        repo = FilesystemRepository(root=tmp_path / "home")
+        graph = ProceduralGraph(
+            id="g",
+            nodes={"start": Node(id="start"), "answer": Node(id="answer")},
+            terminal_ids={"answer"},
         )
-    )
-    return repo
+        asyncio.run(repo.save_graph(graph))
+        # Also append one trajectory for replay tests
+        asyncio.run(
+            repo.append_trajectory(
+                "g",
+                "train",
+                Trajectory(task=Task(query="tq"), steps=(("a", "b"),), score=0.7),
+            )
+        )
+        return repo
 
-
-@pytest.fixture
-def seeded_sqlite_repo(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> SQLiteRepository:
-    """SQLite repo seeded; PGRAPH_HOME set to override default location."""
-    monkeypatch.setenv("PGRAPH_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("PGRAPH_BACKEND", "sqlite")
-    repo = SQLiteRepository(db_path=tmp_path / "home" / "test.db")
-    graph = ProceduralGraph(
-        id="g",
-        nodes={"start": Node(id="start"), "answer": Node(id="answer")},
-        terminal_ids={"answer"},
-    )
-    asyncio.run(repo.save_graph(graph))
-    return repo
+    @pytest.fixture
+    def seeded_sqlite_repo(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> SQLiteRepository:
+        """SQLite repo seeded; PGRAPH_HOME set to override default location."""
+        monkeypatch.setenv("PGRAPH_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("PGRAPH_BACKEND", "sqlite")
+        repo = SQLiteRepository(db_path=tmp_path / "home" / "test.db")
+        graph = ProceduralGraph(
+            id="g",
+            nodes={"start": Node(id="start"), "answer": Node(id="answer")},
+            terminal_ids={"answer"},
+        )
+        asyncio.run(repo.save_graph(graph))
+        return repo
 
 
 # ----------------------------------------------------------------------------
@@ -90,7 +104,7 @@ def seeded_sqlite_repo(
 # ----------------------------------------------------------------------------
 
 
-class TestInitCommand:
+class TestInitCommand(CliTestCase):
     def test_creates_empty_graph(
         self,
         runner: CliRunner,
@@ -153,7 +167,7 @@ class TestInitCommand:
 # ----------------------------------------------------------------------------
 
 
-class TestInspectCommand:
+class TestInspectCommand(CliTestCase):
     def test_prints_summary(
         self,
         runner: CliRunner,
@@ -188,7 +202,7 @@ class TestInspectCommand:
 # ----------------------------------------------------------------------------
 
 
-class TestReplayCommand:
+class TestReplayCommand(CliTestCase):
     def test_prints_trajectories(
         self,
         runner: CliRunner,
@@ -217,8 +231,39 @@ class TestReplayCommand:
         assert result.exit_code == 0
         assert "no trajectories" in result.stdout
 
+    def test_limit_stops_after_requested_trajectories(
+        self,
+        runner: CliRunner,
+        seeded_filesystem_repo: FilesystemRepository,
+    ) -> None:
+        asyncio.run(
+            seeded_filesystem_repo.append_trajectory(
+                "g", "train", Trajectory(task=Task(query="second"), steps=(), score=0.1)
+            )
+        )
+        result = runner.invoke(
+            cli,
+            ["replay", "--graph-id", "g", "--limit", "1"],
+            env={"PGRAPH_HOME": os.environ["PGRAPH_HOME"], "PGRAPH_BACKEND": "filesystem"},
+            catch_exceptions=False,
+        )
+        assert result.exit_code == 0
+        assert "tq" in result.stdout
+        assert "second" not in result.stdout
 
-class TestBackupCommand:
+
+class TestServeCommand(CliTestCase):
+    def test_runs_the_service_app(self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorder = RecordingServer()
+        monkeypatch.setattr(uvicorn, "run", recorder)
+        result = runner.invoke(cli, ["serve", "--port", "9000"], catch_exceptions=False)
+        assert result.exit_code == 0
+        assert recorder.calls == [
+            (("methodos.service:app",), {"host": "127.0.0.1", "port": 9000, "reload": False})
+        ]
+
+
+class TestBackupCommand(CliTestCase):
     def test_creates_verified_backup(
         self,
         runner: CliRunner,
@@ -322,7 +367,7 @@ class TestBackupCommand:
 # ----------------------------------------------------------------------------
 
 
-class TestEvalCommand:
+class TestEvalCommand(CliTestCase):
     def test_unknown_benchmark_fails(self, runner: CliRunner) -> None:
         result = runner.invoke(cli, ["eval", "--benchmark", "bogus"])
         assert result.exit_code == 1
@@ -335,15 +380,25 @@ class TestEvalCommand:
         runner: CliRunner,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        calls: dict[str, object] = {}
         fake_module = types.ModuleType("eval.hotpotqa.run")
-
-        RecordingEvaluation.calls = calls
         fake_module.HotpotQAEvaluation = RecordingEvaluation  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "eval.hotpotqa.run", fake_module)
+        RecordingEvaluation.calls.clear()
         result = runner.invoke(cli, ["eval", "--benchmark", "hotpotqa", "--n", "1"])
         assert result.exit_code == 0, (result.exit_code, result.stdout)
-        assert calls["n"] == 1
+        assert RecordingEvaluation.calls == [
+            {"graph_id": None, "n": 1, "seed": 0, "model": "gpt-4o-mini"}
+        ]
+
+    def test_hotpotqa_requires_the_eval_extra(
+        self,
+        runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "eval.hotpotqa.run", None)
+        result = runner.invoke(cli, ["eval", "--benchmark", "hotpotqa"])
+        assert result.exit_code == 2
+        assert "install methodos[eval]" in (result.stdout or "") + (result.stderr or "")
 
 
 # ----------------------------------------------------------------------------
@@ -351,7 +406,7 @@ class TestEvalCommand:
 # ----------------------------------------------------------------------------
 
 
-class TestEvolveCommand:
+class TestEvolveCommand(CliTestCase):
     def test_missing_paths_fails(
         self,
         runner: CliRunner,
@@ -445,13 +500,33 @@ class TestEvolveCommand:
         assert result.exit_code == 2
         assert expected in (result.stdout or "") + (result.stderr or "")
 
+    # ----------------------------------------------------------------------------
+    # help and root callback
+    # ----------------------------------------------------------------------------
 
-# ----------------------------------------------------------------------------
-# help and root callback
-# ----------------------------------------------------------------------------
+    def test_rejects_unreadable_task_file(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+    ) -> None:
+        val = tmp_path / "val.jsonl"
+        val.write_text('{"query": "v1"}\n')
+        result = runner.invoke(
+            cli,
+            [
+                "evolve",
+                "--train-path",
+                str(tmp_path / "missing.jsonl"),
+                "--val-path",
+                str(val),
+            ],
+            env={"PGRAPH_HOME": str(tmp_path), "PGRAPH_BACKEND": "filesystem"},
+        )
+        assert result.exit_code == 2
+        assert "cannot read task file" in (result.stdout or "") + (result.stderr or "")
 
 
-class TestRootCallback:
+class TestRootCallback(CliTestCase):
     def test_help_exits_zero(self, runner: CliRunner) -> None:
         result = runner.invoke(cli, ["--help"])
         assert result.exit_code == 0
