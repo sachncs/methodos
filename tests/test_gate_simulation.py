@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from methodos.evolution import MeanScoreGate
+from methodos.evolution import MeanScoreGate, PairedBootstrapGate
 from scripts.gate_simulation import GateSimulation
 
 
@@ -16,6 +16,10 @@ class TestGateSimulation:
     def test_mean_score_gate_accepts_about_half_of_no_op_rounds(self) -> None:
         rate = GateSimulation().false_acceptance_rate(MeanScoreGate())
         assert 0.4 <= rate <= 0.65
+
+    def test_paired_bootstrap_gate_rarely_accepts_no_op_rounds(self) -> None:
+        rate = GateSimulation().false_acceptance_rate(PairedBootstrapGate())
+        assert rate <= 0.05
 
     def test_rounds_are_reproducible(self) -> None:
         simulation = GateSimulation(rounds=20, seed=3)

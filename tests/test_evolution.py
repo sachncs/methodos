@@ -19,6 +19,7 @@ from methodos.evolution import (
     EvolutionEngine,
     MeanScoreGate,
     NullActionExecutor,
+    PairedBootstrapGate,
     Refiner,
     RefinerResponseParser,
     RejectionMemory,
@@ -479,6 +480,61 @@ class TestMeanScoreGate:
         assert isinstance(RejectAllGate(), AcceptanceGate)
 
 
+class TestPairedBootstrapGate:
+    """The opt-in paired bootstrap rule."""
+
+    @staticmethod
+    def batch(*scores: float) -> RolloutBatch:
+        return RolloutBatch(
+            results=tuple(
+                RolloutResult(
+                    trajectory=Trajectory(task=Task(query=f"v{index}"), steps=(), score=score),
+                    success=score == 1.0,
+                )
+                for index, score in enumerate(scores)
+            )
+        )
+
+    def test_rejects_non_positive_resamples(self) -> None:
+        with pytest.raises(ValueError, match="resamples must be positive"):
+            PairedBootstrapGate(resamples=0)
+
+    @pytest.mark.parametrize("confidence", [0.0, 1.0, -0.5, 1.5])
+    def test_rejects_confidence_outside_unit_interval(self, confidence: float) -> None:
+        with pytest.raises(ValueError, match="confidence must be in"):
+            PairedBootstrapGate(confidence=confidence)
+
+    def test_accepts_consistent_improvement(self) -> None:
+        candidate = self.batch(*([1.0] * 20))
+        incumbent = self.batch(*([1.0] * 10 + [0.0] * 10))
+        assert PairedBootstrapGate().accepts(candidate=candidate, incumbent=incumbent)
+
+    def test_rejects_tie(self) -> None:
+        batch = self.batch(1.0, 0.0, 1.0, 0.0)
+        assert not PairedBootstrapGate().accepts(candidate=batch, incumbent=batch)
+
+    def test_rejects_improvement_below_margin(self) -> None:
+        candidate = self.batch(*([1.0] * 20))
+        incumbent = self.batch(*([1.0] * 18 + [0.0] * 2))
+        gate = PairedBootstrapGate(min_improvement=0.5)
+        assert not gate.accepts(candidate=candidate, incumbent=incumbent)
+
+    def test_rejects_empty_batches(self) -> None:
+        assert not PairedBootstrapGate().accepts(candidate=self.batch(), incumbent=self.batch())
+
+    def test_requires_same_tasks(self) -> None:
+        with pytest.raises(ValueError, match="same tasks"):
+            PairedBootstrapGate().accepts(candidate=self.batch(1.0), incumbent=self.batch(1.0, 0.0))
+
+    def test_decision_is_reproducible(self) -> None:
+        gate = PairedBootstrapGate(resamples=50, seed=7)
+        differences = [1.0, 0.0, -1.0, 1.0, 1.0]
+        assert gate.lower_bound(differences) == gate.lower_bound(differences)
+
+    def test_satisfies_protocol(self) -> None:
+        assert isinstance(PairedBootstrapGate(), AcceptanceGate)
+
+
 class TestRejectionMemory:
     """`RejectionMemory` bounded FIFO."""
 
@@ -545,6 +601,10 @@ class TestEvolutionEngineConstruction:
 
     def test_defaults_to_mean_score_gate(self) -> None:
         assert isinstance(self.engine().gate, MeanScoreGate)
+
+    def test_accepts_opt_in_paired_bootstrap_gate(self) -> None:
+        gate = PairedBootstrapGate(resamples=100)
+        assert self.engine(gate=gate).gate is gate
 
     def test_wires_configuration_into_collaborators(self) -> None:
         engine = self.engine(l_max_tokens=123, max_steps=7, allow_cycles=True)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -87,4 +89,106 @@ class MeanScoreGate:
         return candidate.mean_score >= incumbent.mean_score
 
 
-__all__ = ["AcceptanceGate", "MeanScoreGate", "StructuralCheck"]
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PairedBootstrapGate:
+    """Opt-in gate: accept only a statistically supported improvement.
+
+    The candidate and the incumbent must be scored on the same validation
+    tasks in the same order. The gate bootstraps the mean of the per-task
+    differences `candidate - incumbent` and accepts when the lower bound of
+    the two-sided `confidence` interval exceeds `min_improvement`. Unlike the
+    paper's `MeanScoreGate`, a candidate that only ties or wins by noise is
+    rejected, so no-op edits are rarely accepted.
+
+    Attributes:
+        resamples: Number of bootstrap resamples.
+        confidence: Two-sided confidence level of the interval, in `(0, 1)`.
+        min_improvement: Margin the lower bound must strictly exceed.
+        seed: Seed of the resampling generator; equal inputs give equal
+            decisions.
+    """
+
+    resamples: int = 2000
+    confidence: float = 0.95
+    min_improvement: float = 0.0
+    seed: int = 0
+
+    def __post_init__(self) -> None:
+        """Reject unusable parameters.
+
+        Raises:
+            ValueError: If `resamples` is not positive or `confidence` is not
+                strictly between 0 and 1.
+        """
+        if self.resamples <= 0:
+            raise ValueError(f"resamples must be positive, got {self.resamples}")
+        if not 0.0 < self.confidence < 1.0:
+            raise ValueError(f"confidence must be in (0, 1), got {self.confidence}")
+
+    @staticmethod
+    def differences(*, candidate: RolloutBatch, incumbent: RolloutBatch) -> list[float]:
+        """Return the per-task score differences `candidate - incumbent`.
+
+        Args:
+            candidate: Validation rollouts of the candidate graph.
+            incumbent: Validation rollouts of the current graph.
+
+        Returns:
+            One difference per validation task, in task order.
+
+        Raises:
+            ValueError: If the batches were not run on the same tasks.
+        """
+        candidate_tasks = [trajectory.task for trajectory in candidate.trajectories]
+        incumbent_tasks = [trajectory.task for trajectory in incumbent.trajectories]
+        if candidate_tasks != incumbent_tasks:
+            raise ValueError("paired gate needs both batches scored on the same tasks")
+        return [cand - prev for cand, prev in zip(candidate.scores, incumbent.scores, strict=True)]
+
+    def lower_bound(self, differences: Sequence[float]) -> float:
+        """Return the bootstrap lower confidence bound of the mean difference.
+
+        Args:
+            differences: Per-task paired differences; must not be empty.
+
+        Returns:
+            The `(1 - confidence) / 2` quantile of the resampled means.
+        """
+        rng = random.Random(self.seed)
+        count = len(differences)
+        means = sorted(
+            sum(rng.choices(differences, k=count)) / count for _ in range(self.resamples)
+        )
+        index = math.floor((1.0 - self.confidence) / 2.0 * self.resamples)
+        return means[index]
+
+    def accepts(self, *, candidate: RolloutBatch, incumbent: RolloutBatch) -> bool:
+        """Return whether the paired improvement is significant.
+
+        Args:
+            candidate: Validation rollouts of the candidate graph.
+            incumbent: Validation rollouts of the current graph, on the same
+                tasks.
+
+        Returns:
+            `True` when the lower confidence bound exceeds
+            `min_improvement`; `False` for empty batches.
+
+        Raises:
+            ValueError: If the batches were not run on the same tasks.
+        """
+        differences = self.differences(candidate=candidate, incumbent=incumbent)
+        if not differences:
+            return False
+        bound = self.lower_bound(differences)
+        accepted = bound > self.min_improvement
+        logger.debug(
+            "paired_bootstrap_gate_decided",
+            lower_bound=bound,
+            min_improvement=self.min_improvement,
+            accepted=accepted,
+        )
+        return accepted
+
+
+__all__ = ["AcceptanceGate", "MeanScoreGate", "PairedBootstrapGate", "StructuralCheck"]

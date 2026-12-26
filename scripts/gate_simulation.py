@@ -13,7 +13,14 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from methodos.evolution import AcceptanceGate, MeanScoreGate, RolloutBatch, RolloutResult
+from methodos.evolution import (
+    AcceptanceGate,
+    MeanScoreGate,
+    PairedBootstrapGate,
+    RolloutBatch,
+    RolloutResult,
+)
+from methodos.logs import LoggingConfigurator
 from methodos.storage import Task, Trajectory
 
 
@@ -60,7 +67,10 @@ class GateSimulation:
 
     def gates(self) -> dict[str, AcceptanceGate]:
         """Return the gates under test keyed by display name."""
-        return {"MeanScoreGate": MeanScoreGate()}
+        return {
+            "MeanScoreGate": MeanScoreGate(),
+            "PairedBootstrapGate": PairedBootstrapGate(seed=self.seed),
+        }
 
     def batch(self, rng: random.Random) -> RolloutBatch:
         """Draw one validation batch of Bernoulli task outcomes.
@@ -113,4 +123,5 @@ class GateSimulation:
 
 
 if __name__ == "__main__":
+    LoggingConfigurator.from_env().configure()
     raise SystemExit(GateSimulation.from_argv().run())

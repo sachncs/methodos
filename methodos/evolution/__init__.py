@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from methodos.evolution.engine import EvolutionEngine, EvolutionState, RoundOutcome
-from methodos.evolution.gate import AcceptanceGate, MeanScoreGate, StructuralCheck
+from methodos.evolution.gate import (
+    AcceptanceGate,
+    MeanScoreGate,
+    PairedBootstrapGate,
+    StructuralCheck,
+)
 from methodos.evolution.memory import RejectionMemory
 from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
@@ -21,6 +26,7 @@ __all__ = [
     "EvolutionState",
     "MeanScoreGate",
     "NullActionExecutor",
+    "PairedBootstrapGate",
     "Refiner",
     "RefinerResponseParser",
     "RejectionMemory",
