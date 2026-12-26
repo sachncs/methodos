@@ -12,19 +12,19 @@ Each paper section is implemented at the following location.
 | §3.2 | `generate_guidance` (paper Eq. 2) | `methodos/guidance.py::generate_guidance` |
 | §3.2 | `w=3` trajectory window | `methodos/guidance.py::format_trajectory_window` |
 | §3.2 | `h=2` neighborhood radius | `methodos/domain/graph.py::neighborhood` (default `h=2`) |
-| §3.3 step 1 | Diagnostic rollout | `methodos/evolution.py::run_rollout` + `_collect_diagnostic_traces` |
-| §3.3 step 2 | Refiner LLM | `methodos/evolution.py::propose_edits` + `REFINER_SYSTEM_PROMPT` |
-| §3.3 step 3 | Validate candidate | `methodos/evolution.py::validate_candidate` |
-| §3.3 step 4 | Rejection memory | `methodos/evolution.py::RejectionMemory` |
-| §3.3 | `Tail_{L_max}` truncation | `methodos/evolution.py::tail_concat` (also in `repo.tail_tokens`) |
-| §3.3 | Algorithm 1 orchestration | `methodos/evolution.py::EvolutionEngine.run` |
+| §3.3 step 1 | Diagnostic rollout | `methodos/evolution/__init__.py::run_rollout` + `_collect_diagnostic_traces` |
+| §3.3 step 2 | Refiner LLM | `methodos/evolution/__init__.py::propose_edits` + `REFINER_SYSTEM_PROMPT` |
+| §3.3 step 3 | Validate candidate | `methodos/evolution/__init__.py::validate_candidate` |
+| §3.3 step 4 | Rejection memory | `methodos/evolution/__init__.py::RejectionMemory` |
+| §3.3 | `Tail_{L_max}` truncation | `methodos/evolution/__init__.py::tail_concat` (also in `repo.tail_tokens`) |
+| §3.3 | Algorithm 1 orchestration | `methodos/evolution/__init__.py::EvolutionEngine.run` |
 | §4 | Settings (`h=2`, `w=3`, 1-hop neighborhood) | `methodos/adapter.py::PGAdapter.__init__` defaults |
 | §5.1 | Main results across benchmarks | `eval/hotpotqa/` (in-repo); other benchmarks via user-implemented harnesses |
 | §5.2 | Long-horizon resilience (EnterpriseArena) | User-implemented harness; see `docs/evaluation.md` |
-| §5.3 | Construction modes (5 strategies) | `methodos/evolution.py::EvolutionEngine.run` (algorithm 1) covers modes 1, 3, 5 |
-| §5.4 | Self-evolution over rounds | `methodos/evolution.py::EvolutionEngine.run` |
+| §5.3 | Construction modes (5 strategies) | `methodos/evolution/__init__.py::EvolutionEngine.run` (algorithm 1) covers modes 1, 3, 5 |
+| §5.4 | Self-evolution over rounds | `methodos/evolution/__init__.py::EvolutionEngine.run` |
 | §5.5 | Localization vs full graph | Demonstrated by `guidance_hops` parameter in `PGAdapter` |
-| App. B.6 | Algorithm 1 pseudocode | `methodos/evolution.py::EvolutionEngine.run` (verbatim translation) |
+| App. B.6 | Algorithm 1 pseudocode | `methodos/evolution/__init__.py::EvolutionEngine.run` (verbatim translation) |
 
 ## Notation → Identifier
 
@@ -42,9 +42,9 @@ Each paper section is implemented at the following location.
 | `s_t` (agent state at step t) | `AgentState` | `methodos/adapter.py` |
 | `q_t` (context block) | `AgentState.context` | `methodos/adapter.py` |
 | `ψ` (LLM guidance model) | `LLMClient.complete` (called by `generate_guidance`) | `methodos/llm/__init__.py` |
-| `T_max` (max token budget) | `l_max_tokens` parameter | `methodos/evolution.py::EvolutionEngine.__init__` |
-| `H_rejected` (rejection history) | `RejectionMemory` | `methodos/evolution.py` |
-| `S_val` (validation score) | `_score_validation` (mean of rollout scores on val tasks) | `methodos/evolution.py` |
+| `T_max` (max token budget) | `l_max_tokens` parameter | `methodos/evolution/__init__.py::EvolutionEngine.__init__` |
+| `H_rejected` (rejection history) | `RejectionMemory` | `methodos/evolution/__init__.py` |
+| `S_val` (validation score) | `_score_validation` (mean of rollout scores on val tasks) | `methodos/evolution/__init__.py` |
 
 ## Paper claims → Evidence in code
 
@@ -53,9 +53,9 @@ Each paper section is implemented at the following location.
 | Procedural graphs are the procedural counterpart of knowledge graphs | `methodos/domain/schema.py::ProceduralGraph` (typed triplets, same shape as a KG minus literal values) |
 | `Match(a, V)` does exact-string matching | `methodos/domain/graph.py::match_node` |
 | `generate_guidance` is paper Eq. 2 | `methodos/guidance.py::generate_guidance` (locate done by caller; extract+generate done here) |
-| Self-evolution follows Algorithm 1 | `methodos/evolution.py::EvolutionEngine.run` |
-| Rejection memory is bounded FIFO | `methodos/evolution.py::RejectionMemory` (uses `collections.deque(maxlen=...)`) |
-| `Tail_{L_max}` truncates from beginning, preserves end | `methodos/evolution.py::tail_concat` |
+| Self-evolution follows Algorithm 1 | `methodos/evolution/__init__.py::EvolutionEngine.run` |
+| Rejection memory is bounded FIFO | `methodos/evolution/__init__.py::RejectionMemory` (uses `collections.deque(maxlen=...)`) |
+| `Tail_{L_max}` truncates from beginning, preserves end | `methodos/evolution/__init__.py::tail_concat` |
 | Subgraphs are 2-hop neighborhoods (default) | `methodos/adapter.py::PGAdapter.__init__` default `guidance_hops=2` |
 | Trajectory window is 3 steps (default) | `methodos/adapter.py::PGAdapter.__init__` default `trajectory_window=3` |
 
