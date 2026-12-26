@@ -26,10 +26,9 @@ import logging
 import time
 from collections import deque
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
-from methodos.adapter import PGAdapter, Solver
+from methodos.adapter import Solver
 from methodos.domain.analysis import GraphAnalyzer
 from methodos.domain.edits import (
     Edit,
@@ -42,6 +41,7 @@ from methodos.domain.edits import (
 )
 from methodos.domain.schema import ProceduralGraph
 from methodos.domain.text import TokenTail
+from methodos.evolution.rollout import ActionExecutor, NullActionExecutor, RolloutRunner
 from methodos.llm import LLMClient
 from methodos.storage import (
     EvolutionAuditRepository,
@@ -79,111 +79,6 @@ Constraints:
 
 Return ONLY the JSON array. No prose, no markdown fences.
 """
-
-
-@dataclass(frozen=True, slots=True)
-class RolloutResult:
-    """Outcome of running the agent on a single task."""
-
-    trajectory: Trajectory
-    success: bool
-
-
-@runtime_checkable
-class ActionExecutor(Protocol):
-    """Strategy for executing a solver action in the host environment."""
-
-    async def execute(self, action: str) -> str:
-        """Execute `action` and return the resulting observation."""
-        ...
-
-
-class NullActionExecutor:
-    """Default executor used when callers only need the loop wiring."""
-
-    async def execute(self, action: str) -> str:
-        """Return an empty observation without invoking external tools."""
-        del action
-        return ""
-
-
-# ----------------------------------------------------------------------------
-# Pure functions
-# ----------------------------------------------------------------------------
-
-
-def score(result: RolloutResult) -> float:
-    """Score a rollout: 1.0 for success, 0.0 otherwise."""
-    return 1.0 if result.success else 0.0
-
-
-def mean_score(results: Iterable[RolloutResult]) -> float:
-    """Mean score across rollouts. Returns 0.0 for empty input."""
-    materialized = list(results)
-    if not materialized:
-        return 0.0
-    return sum(score(r) for r in materialized) / len(materialized)
-
-
-async def run_rollout(
-    *,
-    graph: ProceduralGraph,
-    solver: Solver,
-    llm: LLMClient,
-    task: Task,
-    max_steps: int = 50,
-    guidance_hops: int = 2,
-    trajectory_window: int = 3,
-    action_executor: ActionExecutor | None = None,
-) -> RolloutResult:
-    """Run the agent on a task via `PGAdapter` until success, failure, or max_steps."""
-    adapter = PGAdapter(
-        solver=solver,
-        graph=graph,
-        llm=llm,
-        guidance_hops=guidance_hops,
-        trajectory_window=trajectory_window,
-    )
-    steps: list[tuple[str, str]] = []
-    last_action = "Start"
-    success = False
-
-    for _ in range(max_steps):
-        action = await adapter.step(query=task.query, trajectory=steps)
-        if action == last_action and steps:
-            logger.warning("doom loop on task; aborting rollout")
-            break
-        observation = await (
-            action_executor.execute(action)
-            if action_executor is not None
-            else execute_action(action)
-        )
-        steps.append((action, observation))
-        last_action = action
-        if observation == TERMINATE_SUCCESS:
-            success = True
-            break
-        if observation == TERMINATE_FAILURE:
-            break
-
-    final_score = 1.0 if success else 0.0
-    trajectory = Trajectory(task=task, steps=tuple(steps), score=final_score)
-    return RolloutResult(trajectory=trajectory, success=success)
-
-
-TERMINATE_SUCCESS: str = "__methodos_success__"
-TERMINATE_FAILURE: str = "__methodos_failure__"
-
-
-async def execute_action(action: str) -> str:
-    """Stand-in action executor for evolution rollouts.
-
-    Real deployments wire this to their environment (search tools, code
-    execution, etc.). The default returns an empty observation, which the
-    rollout interprets as "no terminal signal" — the agent loop continues
-    until `max_steps` is reached or a doom loop is detected.
-    """
-    return await NullActionExecutor().execute(action)
 
 
 def tail_concat(traces: Iterable[Trajectory], max_tokens: int) -> str:
@@ -380,7 +275,12 @@ class EvolutionEngine:
         self.context_tokens = l_max_tokens
         self.allow_cycles = allow_cycles
         self.max_steps = max_steps
-        self._action_executor = action_executor
+        self.runner = RolloutRunner(
+            solver=solver,
+            llm=llm,
+            max_steps=max_steps,
+            action_executor=action_executor or NullActionExecutor(),
+        )
         self.rejection = RejectionMemory(max_size=rejection_memory_size)
 
     async def run(self, graph: ProceduralGraph) -> ProceduralGraph:
@@ -492,51 +392,20 @@ class EvolutionEngine:
 
     async def collect_diagnostic_traces(self, graph: ProceduralGraph) -> list[Trajectory]:
         """Run the agent on each training task; collect trajectories."""
-        traces: list[Trajectory] = []
-        for task in self.train:
-            result = await run_rollout(
-                graph=graph,
-                solver=self.solver,
-                llm=self.llm,
-                task=task,
-                max_steps=self.max_steps,
-                action_executor=self._action_executor,
-            )
-            traces.append(result.trajectory)
-        return traces
+        return (await self.runner.run_all(graph, self.train)).trajectories
 
     async def score_validation(self, graph: ProceduralGraph) -> float:
         """Mean score across validation tasks for `graph`."""
-        scores: list[float] = []
-        for task in self.val:
-            result = await run_rollout(
-                graph=graph,
-                solver=self.solver,
-                llm=self.llm,
-                task=task,
-                max_steps=self.max_steps,
-                action_executor=self._action_executor,
-            )
-            scores.append(score(result))
-        return sum(scores) / max(1, len(scores))
+        return (await self.runner.run_all(graph, self.val)).mean_score
 
 
 __all__ = [
     "REFINER_SYSTEM_PROMPT",
-    "TERMINATE_FAILURE",
-    "TERMINATE_SUCCESS",
-    "ActionExecutor",
     "EvolutionEngine",
-    "NullActionExecutor",
     "RejectionMemory",
-    "RolloutResult",
-    "execute_action",
     "item_to_edit",
-    "mean_score",
     "parse_refiner_response",
     "propose_edits",
-    "run_rollout",
-    "score",
     "tail_concat",
     "validate_candidate",
 ]

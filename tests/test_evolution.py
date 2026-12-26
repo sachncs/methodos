@@ -10,25 +10,23 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-import methodos.evolution as ev_mod
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.evolution import (
     REFINER_SYSTEM_PROMPT,
-    TERMINATE_FAILURE,
-    TERMINATE_SUCCESS,
-    ActionExecutor,
     EvolutionEngine,
     RejectionMemory,
-    RolloutResult,
-    execute_action,
-    mean_score,
     propose_edits,
-    run_rollout,
-    score,
     tail_concat,
     validate_candidate,
+)
+from methodos.evolution.rollout import (
+    ActionExecutor,
+    NullActionExecutor,
+    RolloutBatch,
+    RolloutResult,
+    RolloutRunner,
 )
 from methodos.llm import LLMClient
 from methodos.storage import SQLiteRepository, Task, Trajectory
@@ -39,33 +37,6 @@ from tests.conftest import (
     StaticSolver,
     make_sample_graph,
 )
-
-# ----------------------------------------------------------------------------
-# Helpers: score, mean_score
-# ----------------------------------------------------------------------------
-
-
-class TestScoreHelpers:
-    def test_score_success_is_one(self) -> None:
-        traj = Trajectory(task=Task(query="q"), steps=(), score=0.5)
-        assert score(RolloutResult(trajectory=traj, success=True)) == 1.0
-
-    def test_score_failure_is_zero(self) -> None:
-        traj = Trajectory(task=Task(query="q"), steps=(), score=0.5)
-        assert score(RolloutResult(trajectory=traj, success=False)) == 0.0
-
-    def test_mean_score_empty(self) -> None:
-        assert mean_score([]) == 0.0
-
-    def test_mean_score_mixed(self) -> None:
-        traj = Trajectory(task=Task(query="q"), steps=(), score=0.0)
-        results = [
-            RolloutResult(trajectory=traj, success=True),
-            RolloutResult(trajectory=traj, success=False),
-            RolloutResult(trajectory=traj, success=True),
-        ]
-        assert mean_score(results) == pytest.approx(2 / 3)
-
 
 # ----------------------------------------------------------------------------
 # tail_concat
@@ -98,13 +69,8 @@ class TestTailConcat:
 
 
 # ----------------------------------------------------------------------------
-# execute_action
+# Rollouts
 # ----------------------------------------------------------------------------
-
-
-class TestExecuteAction:
-    async def test_returns_empty_string(self) -> None:
-        assert await execute_action("search") == ""
 
 
 class RecordingActionExecutor:
@@ -119,136 +85,131 @@ class RecordingActionExecutor:
         return self.observations.get(action, "")
 
 
-def test_action_executor_is_runtime_polymorphic() -> None:
-    assert isinstance(RecordingActionExecutor({}), ActionExecutor)
+class HangingActionExecutor:
+    """Executor that blocks forever after signalling that it started."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def execute(self, action: str) -> str:
+        del action
+        self.started.set()
+        await asyncio.Event().wait()
+        return ""
 
 
-# ----------------------------------------------------------------------------
-# run_rollout
-# ----------------------------------------------------------------------------
+class TestRolloutResult:
+    """`RolloutResult.score` and `RolloutBatch` aggregation."""
 
+    @pytest.fixture
+    def trajectory(self) -> Trajectory:
+        return Trajectory(task=Task(query="q"), steps=(), score=0.5)
 
-class TestRunRollout:
-    async def test_uses_injected_action_executor(self) -> None:
-        executor = RecordingActionExecutor({"search": TERMINATE_SUCCESS})
-        result = await run_rollout(
-            graph=make_sample_graph(),
-            solver=StaticSolver(action="search"),
-            llm=ScriptedLLM(),
-            task=Task(query="q"),
-            max_steps=2,
-            action_executor=executor,
+    def test_score_success_is_one(self, trajectory: Trajectory) -> None:
+        assert RolloutResult(trajectory=trajectory, success=True).score == 1.0
+
+    def test_score_failure_is_zero(self, trajectory: Trajectory) -> None:
+        assert RolloutResult(trajectory=trajectory, success=False).score == 0.0
+
+    def test_mean_score_empty(self) -> None:
+        assert RolloutBatch(results=()).mean_score == 0.0
+
+    def test_mean_score_mixed(self, trajectory: Trajectory) -> None:
+        batch = RolloutBatch(
+            results=(
+                RolloutResult(trajectory=trajectory, success=True),
+                RolloutResult(trajectory=trajectory, success=False),
+                RolloutResult(trajectory=trajectory, success=True),
+            )
         )
+        assert batch.mean_score == pytest.approx(2 / 3)
+        assert batch.scores == [1.0, 0.0, 1.0]
+        assert batch.trajectories == [trajectory, trajectory, trajectory]
+
+
+class TestActionExecutors:
+    """Action executor strategies."""
+
+    async def test_null_executor_returns_empty_string(self) -> None:
+        assert await NullActionExecutor().execute("search") == ""
+
+    def test_action_executor_is_runtime_polymorphic(self) -> None:
+        assert isinstance(RecordingActionExecutor({}), ActionExecutor)
+        assert isinstance(NullActionExecutor(), ActionExecutor)
+
+
+class TestRolloutRunner:
+    """`RolloutRunner.run` loop termination rules."""
+
+    @staticmethod
+    def runner(solver: Solver, executor: ActionExecutor, max_steps: int = 10) -> RolloutRunner:
+        return RolloutRunner(
+            solver=solver, llm=ScriptedLLM(), max_steps=max_steps, action_executor=executor
+        )
+
+    async def test_uses_injected_action_executor(self) -> None:
+        executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
+        runner = self.runner(StaticSolver(action="search"), executor, max_steps=2)
+        result = await runner.run(make_sample_graph(), Task(query="q"))
         assert result.success
         assert executor.actions == ["search"]
 
     async def test_cancellation_propagates_through_action_executor(self) -> None:
-        started = asyncio.Event()
-
-        class HangingExecutor:
-            async def execute(self, action: str) -> str:
-                del action
-                started.set()
-                await asyncio.Event().wait()
-                return ""
-
-        rollout = asyncio.create_task(
-            run_rollout(
-                graph=make_sample_graph(),
-                solver=StaticSolver(action="search"),
-                llm=ScriptedLLM(),
-                task=Task(query="q"),
-                action_executor=HangingExecutor(),
-            )
-        )
-        await started.wait()
+        executor = HangingActionExecutor()
+        runner = self.runner(StaticSolver(action="search"), executor, max_steps=50)
+        rollout = asyncio.create_task(runner.run(make_sample_graph(), Task(query="q")))
+        await executor.started.wait()
         rollout.cancel()
         with pytest.raises(asyncio.CancelledError):
             await rollout
 
     async def test_max_steps_zero_does_nothing(self) -> None:
-        solver = StaticSolver(action="FINISH")
-        llm = ScriptedLLM()
-        task = Task(query="q")
-        result = await run_rollout(
-            graph=make_sample_graph(),
-            solver=solver,
-            llm=llm,
-            task=task,
-            max_steps=0,
-        )
+        runner = self.runner(StaticSolver(action="FINISH"), NullActionExecutor(), max_steps=0)
+        result = await runner.run(make_sample_graph(), Task(query="q"))
         assert result.success is False
         assert result.trajectory.score == 0.0
         assert result.trajectory.steps == ()
 
     async def test_doom_loop_aborts(self) -> None:
-        """Same action twice in a row → rollout aborts."""
-        # Solver returns "search" twice — second triggers doom-loop.
         solver = SequenceSolver(actions=["search", "search", "FINISH"])
-        llm = ScriptedLLM()
-        result = await run_rollout(
-            graph=make_sample_graph(),
-            solver=solver,
-            llm=llm,
-            task=Task(query="q"),
-            max_steps=10,
+        result = await self.runner(solver, NullActionExecutor()).run(
+            make_sample_graph(), Task(query="q")
         )
         assert result.success is False
+        assert result.trajectory.steps == (("search", ""),)
 
     async def test_terminate_success_marker(self) -> None:
-        # execute_action returns "" by default; we need a custom
-        # setup to inject TERMINATE_SUCCESS. Use a custom solver that
-        # returns "FINISH" which we'll patch.
-        class SuccessSolver:
-            async def step(self, state: object) -> str:
-                return "search"
-
-        # Monkeypatch execute_action via patching the module
-        # alias already at top
-
-        original_executor = ev_mod.execute_action
-
-        async def recording_executor(action: str) -> str:
-            return TERMINATE_SUCCESS
-
-        ev_mod.execute_action = recording_executor
-        try:
-            result = await run_rollout(
-                graph=make_sample_graph(),
-                solver=SuccessSolver(),
-                llm=ScriptedLLM(),
-                task=Task(query="q"),
-                max_steps=10,
-            )
-            assert result.success is True
-            assert result.trajectory.score == 1.0
-        finally:
-            ev_mod.execute_action = original_executor
+        executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
+        result = await self.runner(StaticSolver(action="search"), executor).run(
+            make_sample_graph(), Task(query="q")
+        )
+        assert result.success is True
+        assert result.trajectory.score == 1.0
 
     async def test_terminate_failure_marker(self) -> None:
-        class FailureSolver:
-            async def step(self, state: object) -> str:
-                return "search"
+        executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_FAILURE})
+        result = await self.runner(StaticSolver(action="search"), executor).run(
+            make_sample_graph(), Task(query="q")
+        )
+        assert result.success is False
+        assert result.trajectory.score == 0.0
+        assert executor.actions == ["search"]
 
-        # alias already at top
+    async def test_run_all_keeps_task_order(self) -> None:
+        executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
+        batch = await self.runner(StaticSolver(action="search"), executor).run_all(
+            make_sample_graph(), [Task(query="first"), Task(query="second")]
+        )
+        assert [trajectory.task.query for trajectory in batch.trajectories] == [
+            "first",
+            "second",
+        ]
+        assert batch.mean_score == 1.0
 
-        async def recording_executor(action: str) -> str:
-            return TERMINATE_FAILURE
-
-        original_executor = ev_mod.execute_action
-        ev_mod.execute_action = recording_executor
-        try:
-            result = await run_rollout(
-                graph=make_sample_graph(),
-                solver=FailureSolver(),
-                llm=ScriptedLLM(),
-                task=Task(query="q"),
-                max_steps=10,
-            )
-            assert result.success is False
-            assert result.trajectory.score == 0.0
-        finally:
-            ev_mod.execute_action = original_executor
+    def test_terminal_markers_distinct(self) -> None:
+        assert RolloutRunner.TERMINATE_SUCCESS != RolloutRunner.TERMINATE_FAILURE
+        assert RolloutRunner.TERMINATE_SUCCESS.startswith("__methodos_")
+        assert RolloutRunner.TERMINATE_FAILURE.startswith("__methodos_")
 
 
 # ----------------------------------------------------------------------------
@@ -817,10 +778,3 @@ class TestRefinerSystemPrompt:
         assert "add_edge" in REFINER_SYSTEM_PROMPT
         assert "leads_to" in REFINER_SYSTEM_PROMPT
         assert "attribute" in REFINER_SYSTEM_PROMPT
-
-
-class TestSentinelConstants:
-    def test_terminal_markers_distinct(self) -> None:
-        assert TERMINATE_SUCCESS != TERMINATE_FAILURE
-        assert TERMINATE_SUCCESS.startswith("__methodos_")
-        assert TERMINATE_FAILURE.startswith("__methodos_")
