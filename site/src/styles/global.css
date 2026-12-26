@@ -22,7 +22,7 @@
   --focus: #3f6d00;
 
   /* Code */
-  --code-bg: #fbfbf8;
+  --code-bg: #ffffff;
   --code-border: var(--line);
   --code-inline-bg: #e9e8e1;
   --code-inline-fg: #34420a;
@@ -197,4 +197,15 @@ pre code {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Shiki (dual theme, defaultColor: false) */
+.astro-code {
+  background-color: var(--code-bg) !important;
+  color: var(--shiki-light);
+}
+.astro-code span {
+  color: var(--shiki-light);
+  font-style: var(--shiki-light-font-style);
+  font-weight: var(--shiki-light-font-weight);
 }

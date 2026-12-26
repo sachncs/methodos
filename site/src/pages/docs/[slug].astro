@@ -1,0 +1,19 @@
+---
+import DocsLayout from "../../layouts/DocsLayout.astro";
+import { getDocs, type DocPage } from "../../lib/docs";
+
+export async function getStaticPaths() {
+  const pages = await getDocs();
+  return pages.map((page) => ({ params: { slug: page.slug }, props: { page, pages } }));
+}
+
+interface Props {
+  page: DocPage;
+  pages: DocPage[];
+}
+
+const { page, pages } = Astro.props;
+---
+<DocsLayout page={page} pages={pages}>
+  <Fragment set:html={page.html} />
+</DocsLayout>

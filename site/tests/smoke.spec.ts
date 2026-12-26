@@ -38,7 +38,7 @@ test("documentation routes respond", async ({ page }) => {
   }
 });
 
-for (const route of ["/", "docs/", "docs/api/", "404.html"]) {
+for (const route of ["/", "docs/", "docs/api/", "docs/paper-mapping/", "docs/getting-started/", "404.html"]) {
   test(`axe reports no violations on ${route}`, async ({ page }) => {
     await page.goto(route);
     const results = await new AxeBuilder({ page }).analyze();

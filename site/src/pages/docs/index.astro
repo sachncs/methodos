@@ -1,54 +1,105 @@
 ---
-import DocsLayout from "../../layouts/DocsLayout.astro";
-const base = import.meta.env.BASE_URL;
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { getDocs, groupDocs } from "../../lib/docs";
+import { url } from "../../lib/site";
+
+const groups = groupDocs(await getDocs());
 ---
-<DocsLayout title="Documentation" description="Install, integrate, operate, and evaluate methodos.">
-  <div class="doc-shell">
-    <section class="doc-hero">
-      <p class="eyebrow">methodos documentation</p>
-      <h1>Build with<br /><span>procedural memory.</span></h1>
-      <p class="lede">Methodos is a typed Python library and optional HTTP service for storing, retrieving, and evaluating reusable agent procedures.</p>
-    </section>
-    <section class="quickstart" aria-labelledby="quickstart-title">
-      <div>
-        <p class="eyebrow">quick start</p>
-        <h2 id="quickstart-title">Install it, then explore the graph.</h2>
-        <p>Start locally with SQLite. Add Postgres only when the service needs shared durable state across replicas.</p>
-        <a class="button" href={`${base}docs/getting-started/`}>Open the getting-started guide <span aria-hidden="true">→</span></a>
+<BaseLayout title="Documentation" description="Install, integrate, operate and evaluate methodos — guides rendered from the repository's docs.">
+  <div class="docs-home wrap">
+    <header class="intro">
+      <p class="eyebrow">Documentation</p>
+      <h1>methodos documentation</h1>
+      <p class="lede">
+        Guides for building with methodos, from a first procedural graph to running the service in production.
+        These pages are rendered from the Markdown in the repository’s <code>docs/</code> folder.
+      </p>
+      <div class="actions">
+        <a class="button" href={url("docs/getting-started/")}>Get started <span aria-hidden="true">→</span></a>
+        <a class="button button--ghost" href={url("docs/api/")}>API reference</a>
       </div>
-      <pre tabindex="0"><code>pip install methodos
-methodos init
-uvicorn methodos.service:app --reload</code></pre>
-    </section>
-    <section class="path-section" aria-labelledby="path-title">
-      <div class="section-heading"><p class="eyebrow">use the docs</p><h2 id="path-title">Choose a path.</h2></div>
-      <div class="path-list">
-        <a href={`${base}docs/getting-started/`}><b>01</b><span><strong>Getting started</strong><small>Install the package, create a graph, add the adapter, and run the local service.</small></span><i aria-hidden="true">→</i></a>
-        <a href={`${base}docs/api/`}><b>02</b><span><strong>API guide</strong><small>Understand the models, protocols, persistence choices, REST endpoints, and concurrency rules.</small></span><i aria-hidden="true">→</i></a>
-        <a href={`${base}docs/production/`}><b>03</b><span><strong>Production</strong><small>Configure credentials, durable storage, quotas, health checks, observability, backups, and rollback.</small></span><i aria-hidden="true">→</i></a>
-        <a href={`${base}docs/engineering/`}><b>04</b><span><strong>Engineering</strong><small>Review module boundaries, Protocol-based substitution, naming, testing, and failure behavior.</small></span><i aria-hidden="true">→</i></a>
-        <a href={`${base}docs/evaluation/`}><b>05</b><span><strong>Evaluation</strong><small>Run the in-repository harness and measure whether procedural memory improves an agent.</small></span><i aria-hidden="true">→</i></a>
-      </div>
-    </section>
-    <section class="reference" aria-labelledby="reference-title">
-      <p class="eyebrow">reference</p><h2 id="reference-title">The public surface.</h2>
-      <div class="reference-grid">
-        <div><code>ProceduralGraph</code><p>Validated nodes, edges, attributes, and graph invariants.</p></div>
-        <div><code>AgentState</code><p>Bounded context passed between the host solver and adapter.</p></div>
-        <div><code>Solver</code> / <code>LLMClient</code><p>Structural async protocols that keep providers replaceable.</p></div>
-        <div><code>Repository</code><p>Persistence seam for SQLite, Postgres, and test doubles.</p></div>
-      </div>
-    </section>
+    </header>
+
+    {groups.map((group) => (
+      <section class="group" aria-labelledby={`group-${group.label.toLowerCase()}`}>
+        <h2 id={`group-${group.label.toLowerCase()}`}>{group.label}</h2>
+        <ul class="cards">
+          {group.pages.map((page) => (
+            <li>
+              <a href={page.href}>
+                <strong>{page.title}</strong>
+                <span>{page.description}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))}
   </div>
-</DocsLayout>
+</BaseLayout>
+
 <style>
-  .quickstart { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin: 8px 0 100px; padding: 30px; border: 1px solid var(--line); background: var(--paper-2); }
-  .quickstart h2, .path-section h2, .reference h2 { margin: 12px 0; font-size: clamp(30px, 4vw, 48px); line-height: 1; letter-spacing: -.065em; }
-  .quickstart p { max-width: 480px; color: var(--ink-2); line-height: 1.65; }.quickstart pre { align-self: center; margin: 0; }
-  .button { display: inline-flex; gap: 12px; margin-top: 12px; padding: 12px 15px; border-radius: 5px; background: var(--ink); color: var(--paper); font-size: 13px; }.button:hover { background: #3e4d19; }
-  .path-section { display: grid; grid-template-columns: 260px 1fr; gap: 70px; margin-bottom: 100px; }.section-heading h2 { margin-top: 18px; }
-  .path-list { border-top: 1px solid var(--line); }.path-list a { display: grid; grid-template-columns: 42px 1fr 20px; gap: 18px; align-items: start; padding: 22px 0; border-bottom: 1px solid var(--line); }.path-list a:hover strong, .path-list a:hover i { color: var(--accent-text); }
-  .path-list b { color: var(--accent-text); font: 12px ui-monospace, monospace; }.path-list strong { display: block; margin-bottom: 6px; font-size: 18px; letter-spacing: -.03em; }.path-list small { display: block; color: var(--muted); line-height: 1.55; }.path-list i { color: var(--muted); font-style: normal; }
-  .reference { padding-top: 70px; border-top: 1px solid var(--line); }.reference-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-top: 36px; background: var(--line); }.reference-grid div { min-height: 150px; padding: 22px; background: var(--paper); }.reference-grid code { color: var(--accent-text); font: 13px ui-monospace, monospace; }.reference-grid p { color: var(--muted); font-size: 13px; line-height: 1.55; }
-  @media (max-width: 780px) { .quickstart, .path-section { grid-template-columns: 1fr; gap: 28px; margin-bottom: 70px; }.reference-grid { grid-template-columns: 1fr 1fr; } } @media (max-width: 480px) { .reference-grid { grid-template-columns: 1fr; } }
+  .docs-home {
+    padding: 56px 0 96px;
+  }
+  .intro {
+    max-width: 720px;
+    margin-bottom: 56px;
+  }
+  h1 {
+    margin: 0.5rem 0 1rem;
+    font-size: clamp(2.25rem, 4vw, 2.75rem);
+    line-height: 1.1;
+    letter-spacing: -0.035em;
+  }
+  .lede {
+    margin: 0;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 28px;
+  }
+  .group {
+    margin-top: 40px;
+  }
+  h2 {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font: 600 var(--text-xs) / 1.4 var(--font-mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .cards a {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    height: 100%;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    transition: border-color 0.15s ease;
+  }
+  .cards a:hover {
+    border-color: var(--ink);
+  }
+  .cards strong {
+    color: var(--ink);
+    font-size: 1rem;
+  }
+  .cards span {
+    color: var(--muted);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
 </style>
