@@ -80,13 +80,6 @@ class InMemoryCircuitBreaker:
         self.failure_count = 0
         self.opened_at: float | None = None
 
-    @property
-    def is_open(self) -> bool:
-        """Return whether calls should currently be shed."""
-        if self.opened_at is None:
-            return False
-        return time.monotonic() - self.opened_at < self.recovery_seconds
-
     async def allow_request_async(self) -> bool:
         """Allow a normal or one half-open probe request.
 

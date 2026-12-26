@@ -622,24 +622,6 @@ class ScopedTokenBudget:
             system=system, user=user, output_tokens=output_tokens
         )
 
-    async def reserve_scoped_async(
-        self, *, scope: str, system: str, user: str, output_tokens: int
-    ) -> int:
-        """Reserve from the budget selected by `scope`.
-
-        Args:
-            scope: The request scope.
-            system: System prompt text.
-            user: User prompt text.
-            output_tokens: Maximum output tokens for the request.
-
-        Returns:
-            The estimated input tokens.
-        """
-        return await self.budget_for(scope).reserve_async(
-            system=system, user=user, output_tokens=output_tokens
-        )
-
     async def close(self) -> None:
         """Close every scoped budget and forget them."""
         for budget in self.budgets.values():

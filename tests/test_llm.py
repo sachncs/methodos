@@ -429,17 +429,15 @@ class TestScopedTokenBudget:
         budget = ScopedTokenBudget(factory)
         for scope in ("tenant-a:graph-a", "tenant-a:graph-b"):
             assert (
-                await budget.reserve_scoped_async(
-                    scope=scope, system="1234", user="1234", output_tokens=5
+                await budget.budget_for(scope).reserve_async(
+                    system="1234", user="1234", output_tokens=5
                 )
                 == 2
             )
         assert set(factory.created) == {"tenant-a:graph-a", "tenant-a:graph-b"}
         assert budget.budget_for("tenant-a:graph-a") is factory.created["tenant-a:graph-a"]
         with pytest.raises(ValueError, match="scope must not be empty"):
-            await budget.reserve_scoped_async(
-                scope=" ", system="1234", user="1234", output_tokens=1
-            )
+            budget.budget_for(" ")
 
     async def test_rejects_unscoped_reservations(self) -> None:
         budget = ScopedTokenBudget(InMemoryBudgetFactory())
@@ -449,8 +447,8 @@ class TestScopedTokenBudget:
     async def test_supports_durable_budgets(self, tmp_path: Path) -> None:
         budget = ScopedTokenBudget(SQLiteBudgetFactory(tmp_path / "scoped-token-budget.db"))
         assert (
-            await budget.reserve_scoped_async(
-                scope="tenant-a:graph-a", system="1234", user="1234", output_tokens=5
+            await budget.budget_for("tenant-a:graph-a").reserve_async(
+                system="1234", user="1234", output_tokens=5
             )
             == 2
         )
@@ -458,9 +456,7 @@ class TestScopedTokenBudget:
     async def test_scoped_budget_and_llm_client_close_owned_resources(self) -> None:
         owned = ClosableBudget()
         scoped = ScopedTokenBudget(SharedBudgetFactory(owned))
-        await scoped.reserve_scoped_async(
-            scope="tenant:graph", system="s", user="u", output_tokens=1
-        )
+        await scoped.budget_for("tenant:graph").reserve_async(system="s", user="u", output_tokens=1)
         client = LiteLLMClient(model="test-model", budget=scoped)
         await client.close()
         assert owned.closed
@@ -554,12 +550,12 @@ class TestCircuitBreaker:
         await breaker.record_failure_async()
         assert await breaker.allow_request_async()
         await breaker.record_failure_async()
-        assert breaker.is_open
         assert not await breaker.allow_request_async()
         breaker.opened_at = time.monotonic() - 6.0
         assert await breaker.allow_request_async()
         await breaker.record_success_async()
-        assert not breaker.is_open
+        assert await breaker.allow_request_async()
+        assert await breaker.allow_request_async()
         assert breaker.failure_count == 0
 
     def test_rejects_invalid_configuration(self) -> None:

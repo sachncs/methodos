@@ -47,8 +47,8 @@ class TestApiApplicationConfiguration(ServiceTestCase):
             assert isinstance(app.state.llm.budget, ScopedTokenBudget)
             assert (
                 asyncio.run(
-                    app.state.llm.budget.reserve_scoped_async(
-                        scope="default:g1", system="1234", user="1234", output_tokens=5
+                    app.state.llm.budget.budget_for("default:g1").reserve_async(
+                        system="1234", user="1234", output_tokens=5
                     )
                 )
                 == 2
