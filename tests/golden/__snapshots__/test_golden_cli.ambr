@@ -1,4 +1,110 @@
 # serializer version: 1
+# name: TestGoldenBackup.test_filesystem_backend_refuses
+  list([
+    dict({
+      'args': 'backup <tmp>/backup.db',
+      'exception': 'SystemExit',
+      'exit_code': 2,
+      'output': '''
+        The configured backend does not support local backups.
+  
+      ''',
+    }),
+    dict({
+      'args': 'verify-backup <tmp>/backup.db',
+      'exception': 'SystemExit',
+      'exit_code': 2,
+      'output': '''
+        The configured backend does not support local backups.
+  
+      ''',
+    }),
+    dict({
+      'args': 'restore-backup <tmp>/backup.db <tmp>/out.db',
+      'exception': 'SystemExit',
+      'exit_code': 2,
+      'output': '''
+        The configured backend does not support local restores.
+  
+      ''',
+    }),
+  ])
+# ---
+# name: TestGoldenBackup.test_sqlite_round_trip
+  list([
+    dict({
+      'args': 'init --graph-id kept',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created graph 'kept'
+  
+      ''',
+    }),
+    dict({
+      'args': 'backup <tmp>/backup.db',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created verified backup at <tmp>/backup.db
+  
+      ''',
+    }),
+    dict({
+      'args': 'backup <tmp>/backup.db',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        created verified backup at <tmp>/backup.db
+  
+      ''',
+    }),
+    dict({
+      'args': 'verify-backup <tmp>/backup.db',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        verified backup at <tmp>/backup.db
+  
+      ''',
+    }),
+    dict({
+      'args': 'verify-backup <tmp>/corrupt.db',
+      'exception': 'DatabaseError',
+      'exit_code': 1,
+      'output': '',
+    }),
+    dict({
+      'args': 'restore-backup <tmp>/backup.db <tmp>/restored/methodos.db',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        restored verified backup to <tmp>/restored/methodos.db
+  
+      ''',
+    }),
+    dict({
+      'args': 'restore-backup <tmp>/backup.db <tmp>/restored/methodos.db',
+      'exception': 'FileExistsError',
+      'exit_code': 1,
+      'output': '',
+    }),
+    dict({
+      'args': 'inspect --graph-id kept',
+      'exception': None,
+      'exit_code': 0,
+      'output': '''
+        Graph 'kept':
+          schema_version: 1
+          nodes: 0
+          edges: 0
+          terminals: 0
+          metadata: {}
+  
+      ''',
+    }),
+  ])
+# ---
 # name: TestGoldenCli.test_graph_lifecycle[filesystem]
   list([
     dict({

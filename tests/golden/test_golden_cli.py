@@ -88,3 +88,36 @@ class TestGoldenCli:
             runner.run("replay", "--graph-id", "imported", "--limit", "0"),
         ]
         assert outputs == snapshot
+
+
+class TestGoldenBackup:
+    """Backup, verification and restore must keep their contract."""
+
+    def test_sqlite_round_trip(self, tmp_path: Path, snapshot: SnapshotAssertion) -> None:
+        runner = GoldenCliRunner(tmp_path, "sqlite")
+        backup = tmp_path / "backup.db"
+        restored = tmp_path / "restored" / "methodos.db"
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        outputs = [
+            runner.run("init", "--graph-id", "kept"),
+            runner.run("backup", str(backup)),
+            runner.run("backup", str(backup)),
+            runner.run("verify-backup", str(backup)),
+            runner.run("verify-backup", str(corrupt)),
+            runner.run("restore-backup", str(backup), str(restored)),
+            runner.run("restore-backup", str(backup), str(restored)),
+        ]
+        restored_runner = GoldenCliRunner(tmp_path / "restored", "sqlite")
+        outputs.append(restored_runner.run("inspect", "--graph-id", "kept"))
+        assert outputs == snapshot
+
+    def test_filesystem_backend_refuses(self, tmp_path: Path, snapshot: SnapshotAssertion) -> None:
+        runner = GoldenCliRunner(tmp_path, "filesystem")
+        target = str(tmp_path / "backup.db")
+        outputs = [
+            runner.run("backup", target),
+            runner.run("verify-backup", target),
+            runner.run("restore-backup", target, str(tmp_path / "out.db")),
+        ]
+        assert outputs == snapshot
