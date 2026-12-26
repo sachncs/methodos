@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Message
 
+from methodos import __version__
 from methodos.graph import match_node, neighborhood
 from methodos.guidance import generate_guidance
 from methodos.jobs import (
@@ -604,7 +605,7 @@ def create_app(
                 await close()
             logger.info("methodos service stopped")
 
-    app = FastAPI(title="methodos", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="methodos", version=__version__, lifespan=lifespan)
 
     def error_payload(request: Request, detail: object, code: str) -> dict[str, object]:
         """Build the documented error envelope without leaking internals."""

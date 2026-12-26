@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
+
 from methodos.adapter import AgentState, GuidanceCache, PGAdapter, Solver
 from methodos.llm import LiteLLMClient, LLMClient
 from methodos.schema import (
@@ -18,7 +20,7 @@ from methodos.schema import (
     Relation,
 )
 
-__version__ = "0.1.0"
+__version__ = version("methodos")
 
 __all__ = [
     "AgentState",

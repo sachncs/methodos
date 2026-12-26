@@ -24,7 +24,9 @@ PUBLIC_MODULES = (
 
 def test_version_is_string() -> None:
     assert isinstance(methodos.__version__, str)
-    assert methodos.__version__ == "0.1.0"
+    with (Path(__file__).resolve().parent.parent / "pyproject.toml").open("rb") as handle:
+        expected = tomllib.load(handle)["project"]["version"]
+    assert methodos.__version__ == expected
 
 
 def test_package_imports() -> None:

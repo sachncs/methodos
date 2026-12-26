@@ -64,7 +64,9 @@ jobs:
           uv venv --python 3.12 "$wheel_venv"
           uv pip install --python "$wheel_venv/bin/python" "$wheel_path"
           "$wheel_venv/bin/methodos" --help >/dev/null
-          "$wheel_venv/bin/python" -c 'import methodos; assert methodos.__version__ == "0.1.0"'
+          package_version="$(uv run python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          EXPECTED_VERSION="$package_version" "$wheel_venv/bin/python" -c \
+            'import methodos, os; assert methodos.__version__ == os.environ["EXPECTED_VERSION"]'
 
       - name: Setup Node
         uses: actions/setup-node@v7.1.0
@@ -148,7 +150,7 @@ jobs:
 
       - name: Verify production Compose fails closed without credentials
         run: |
-          docker tag methodos:ci methodos:0.1.0
+          docker tag methodos:ci methodos:dev
           set +e
           METHODOS_ENV=production \
             METHODOS_API_KEYS='' \
