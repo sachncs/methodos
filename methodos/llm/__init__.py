@@ -18,20 +18,20 @@ Engineering notes:
 from __future__ import annotations
 
 import asyncio
-import email.utils
 import logging
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import litellm
 from opentelemetry import trace
 from prometheus_client import Counter
 from pydantic import BaseModel
 
+from methodos.llm.retry import RetryPolicy
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
 logger = logging.getLogger(__name__)
@@ -40,38 +40,6 @@ LLM_ATTEMPTS = Counter(
     "methodos_llm_attempts_total",
     "LLM provider attempts by model and outcome.",
     ["model", "outcome"],
-)
-
-
-def _litellm_error_class(name: str) -> type[BaseException]:
-    """Return a LiteLLM exception class absent from its public stubs."""
-    return cast(type[BaseException], getattr(litellm, name))
-
-
-_RETRYABLE_PROVIDER_ERRORS = tuple(
-    _litellm_error_class(name)
-    for name in (
-        "APIConnectionError",
-        "BadGatewayError",
-        "InternalServerError",
-        "RateLimitError",
-        "RouterRateLimitError",
-        "ServiceUnavailableError",
-    )
-)
-_PERMANENT_PROVIDER_ERRORS = tuple(
-    _litellm_error_class(name)
-    for name in (
-        "AuthenticationError",
-        "BadRequestError",
-        "ContentPolicyViolationError",
-        "ContextWindowExceededError",
-        "InvalidRequestError",
-        "NotFoundError",
-        "PermissionDeniedError",
-        "UnsupportedParamsError",
-        "UnprocessableEntityError",
-    )
 )
 
 
@@ -451,50 +419,6 @@ class PostgresTokenBudget:
         return input_tokens
 
 
-def is_retryable_provider_error(exc: Exception) -> bool:
-    """Return whether a provider failure is safe to retry."""
-    if isinstance(exc, _PERMANENT_PROVIDER_ERRORS):
-        return False
-    if isinstance(exc, _RETRYABLE_PROVIDER_ERRORS):
-        return True
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int):
-        if status_code == 429 or status_code >= 500:
-            return True
-        if 400 <= status_code < 500:
-            return False
-    error_name = type(exc).__name__.lower()
-    permanent_markers = ("authentication", "authorization", "badrequest", "invalidrequest")
-    if any(marker in error_name for marker in permanent_markers):
-        return False
-    return isinstance(exc, (ConnectionError, OSError, TimeoutError, RuntimeError))
-
-
-def _retry_after_seconds(exc: Exception) -> float | None:
-    """Read an upstream numeric or HTTP-date retry hint from an exception."""
-    headers = getattr(exc, "headers", None)
-    if not isinstance(headers, Mapping):
-        response = getattr(exc, "response", None)
-        headers = getattr(response, "headers", None)
-    if not isinstance(headers, Mapping):
-        return None
-    raw_value: object = next(
-        (value for key, value in headers.items() if str(key).lower() == "retry-after"),
-        None,
-    )
-    if not isinstance(raw_value, (str, int, float)):
-        return None
-    try:
-        value = float(raw_value)
-    except (TypeError, ValueError):
-        try:
-            retry_at = email.utils.parsedate_to_datetime(str(raw_value))
-            value = retry_at.timestamp() - time.time()
-        except (TypeError, ValueError, OverflowError):
-            return None
-    return value if math.isfinite(value) and value >= 0 else None
-
-
 class CircuitBreaker:
     """Small process-local circuit breaker for one upstream provider.
 
@@ -842,23 +766,17 @@ class LiteLLMClient:
             raise ValueError("model must be a non-empty string")
         if timeout_seconds <= 0:
             raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds}")
-        if max_retries < 0:
-            raise ValueError(f"max_retries must be non-negative, got {max_retries}")
-        if retry_backoff_seconds < 0:
-            raise ValueError(
-                f"retry_backoff_seconds must be non-negative, got {retry_backoff_seconds}"
-            )
-        if max_retry_backoff_seconds < retry_backoff_seconds:
-            raise ValueError("max_retry_backoff_seconds must be >= retry_backoff_seconds")
+        self.retry_policy = RetryPolicy(
+            max_retries=max_retries,
+            backoff_seconds=retry_backoff_seconds,
+            max_backoff_seconds=max_retry_backoff_seconds,
+        )
         if max_output_tokens <= 0:
             raise ValueError(f"max_output_tokens must be positive, got {max_output_tokens}")
         self.model = model
         self.api_key = api_key
         self.api_base = api_base
         self.timeout = timeout_seconds
-        self.max_retries = max_retries
-        self.retry_backoff_seconds = retry_backoff_seconds
-        self.max_retry_backoff_seconds = max_retry_backoff_seconds
         self.max_output_tokens = max_output_tokens
         self.circuit_breaker = circuit_breaker or CircuitBreaker()
         self.budget = budget
@@ -870,21 +788,10 @@ class LiteLLMClient:
             if close is not None:
                 await close()
 
-    def _retry_delay(self, exc: Exception, attempt: int) -> float:
-        """Return a bounded backoff, honoring a numeric provider hint."""
-        exponential: float = min(
-            float(self.max_retry_backoff_seconds),
-            float(self.retry_backoff_seconds) * (2**attempt),
-        )
-        retry_after = _retry_after_seconds(exc)
-        if retry_after is None:
-            return exponential
-        return min(float(self.max_retry_backoff_seconds), max(exponential, retry_after))
-
     async def _complete_with_retries(self, kwargs: dict[str, Any]) -> str:
         """Execute provider attempts within the caller's total timeout."""
         last_exc: Exception | None = None
-        total_attempts = self.max_retries + 1
+        total_attempts = self.retry_policy.total_attempts
         for attempt in range(total_attempts):
             if isinstance(self.circuit_breaker, AsyncCircuitBreaker):
                 allowed = await self.circuit_breaker.allow_request_async()
@@ -927,15 +834,14 @@ class LiteLLMClient:
                     self.model,
                     exc,
                 )
-                if not is_retryable_provider_error(exc):
+                if not self.retry_policy.is_retryable(exc):
                     raise LLMError(f"non-retryable LLM call failure for {self.model}") from exc
                 if isinstance(self.circuit_breaker, AsyncCircuitBreaker):
                     await self.circuit_breaker.record_failure_async()
                 else:
                     self.circuit_breaker.record_failure()
-                if attempt < total_attempts - 1 and self.retry_backoff_seconds > 0:
-                    delay = self._retry_delay(exc, attempt)
-                    await asyncio.sleep(delay)
+                if self.retry_policy.should_wait(attempt):
+                    await asyncio.sleep(self.retry_policy.delay(exc, attempt))
         assert last_exc is not None
         logger.error(
             "litellm exhausted %d attempts for model %s",
@@ -1103,11 +1009,11 @@ __all__ = [
     "LiteLLMClient",
     "PostgresCircuitBreaker",
     "PostgresTokenBudget",
+    "RetryPolicy",
     "SQLiteCircuitBreaker",
     "SQLiteTokenBudget",
     "ScopedAsyncTokenBudget",
     "ScopedTokenBudget",
     "TokenBudget",
     "TokenPricing",
-    "is_retryable_provider_error",
 ]

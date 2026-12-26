@@ -23,12 +23,12 @@ from methodos.llm import (
     LiteLLMClient,
     LLMClient,
     LLMError,
+    RetryPolicy,
     ScopedTokenBudget,
     SQLiteCircuitBreaker,
     SQLiteTokenBudget,
     TokenBudget,
     TokenPricing,
-    is_retryable_provider_error,
 )
 
 
@@ -153,14 +153,14 @@ def test_retry_after_accepts_http_date(monkeypatch: pytest.MonkeyPatch) -> None:
     error.headers = {"Retry-After": "Thu, 01 Jan 1970 00:00:10 GMT"}  # type: ignore[attr-defined]
     monkeypatch.setattr(time, "time", lambda: 0.0)
 
-    assert llm_module._retry_after_seconds(error) == 10.0
+    assert RetryPolicy.retry_after_seconds(error) == 10.0
 
 
 def test_retry_after_rejects_malformed_http_date() -> None:
     error = RuntimeError("rate limited")
     error.headers = {"Retry-After": "not-a-date"}  # type: ignore[attr-defined]
 
-    assert llm_module._retry_after_seconds(error) is None
+    assert RetryPolicy.retry_after_seconds(error) is None
 
 
 def test_sqlite_token_budget_concurrent_reservations_are_atomic(tmp_path: Path) -> None:
@@ -491,18 +491,18 @@ def test_provider_error_policy_distinguishes_transient_and_permanent_errors() ->
     class RateLimitError(Exception):
         status_code = 429
 
-    assert not is_retryable_provider_error(UnauthorizedError())
-    assert is_retryable_provider_error(RateLimitError())
-    assert is_retryable_provider_error(TimeoutError())
+    assert not RetryPolicy().is_retryable(UnauthorizedError())
+    assert RetryPolicy().is_retryable(RateLimitError())
+    assert RetryPolicy().is_retryable(TimeoutError())
 
     def litellm_error(name: str) -> Exception:
         error_class = cast(type[Exception], getattr(litellm, name))
         return error_class("x", "test", "m")
 
-    assert is_retryable_provider_error(litellm_error("APIConnectionError"))
-    assert is_retryable_provider_error(litellm_error("RateLimitError"))
-    assert not is_retryable_provider_error(litellm_error("AuthenticationError"))
-    assert not is_retryable_provider_error(litellm_error("BadRequestError"))
+    assert RetryPolicy().is_retryable(litellm_error("APIConnectionError"))
+    assert RetryPolicy().is_retryable(litellm_error("RateLimitError"))
+    assert not RetryPolicy().is_retryable(litellm_error("AuthenticationError"))
+    assert not RetryPolicy().is_retryable(litellm_error("BadRequestError"))
 
 
 def test_litellm_client_model_property() -> None:
