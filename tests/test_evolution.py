@@ -371,8 +371,21 @@ class TestRefinerResponseParser:
         raw = '```json\n[{"kind": "delete_node", "node_id": "a"}]'
         assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
 
-    def test_fence_without_newline_is_not_json(self) -> None:
-        assert RefinerResponseParser().parse("```[]```") == []
+    def test_fence_without_newline_is_stripped(self) -> None:
+        raw = '```[{"kind": "delete_node", "node_id": "a"}]```'
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
+
+    def test_text_after_closing_fence_is_ignored(self) -> None:
+        raw = '```json\n[{"kind": "delete_node", "node_id": "a"}]\n```\nDone.'
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
+
+    def test_text_before_opening_fence_is_ignored(self) -> None:
+        raw = 'Here are the edits:\n```JSON\n[{"kind": "delete_node", "node_id": "a"}]\n```'
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
+
+    def test_unfenced_array_inside_prose_is_found(self) -> None:
+        raw = 'Edits: [{"kind": "delete_node", "node_id": "a"}] as requested.'
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
 
     def test_invalid_json_returns_empty(self) -> None:
         assert RefinerResponseParser().parse("not json at all") == []

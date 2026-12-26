@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -54,11 +55,18 @@ class TraceTail:
 class RefinerResponseParser:
     """Turns the refiner's raw reply into validated edits.
 
-    Markdown fences are stripped; a reply that is not a JSON array yields no
-    edits, and items that do not validate as an `Edit` are dropped.
+    The reply is decoded as JSON as is, then as the body of its first
+    markdown fence (prose around the fence, a language tag and a missing
+    newline or closing fence are tolerated), then as the span from its first
+    `[` to its last `]`. A reply none of these decode yields no edits, a
+    decoded value that is not an array yields none, and items that do not
+    validate as an `Edit` are dropped.
     """
 
     EDIT_ADAPTER: ClassVar[TypeAdapter[Edit]] = TypeAdapter(Edit)
+    FENCE: ClassVar[re.Pattern[str]] = re.compile(
+        r"```(?:json)?\s*(.*?)(?:```|\Z)", re.DOTALL | re.IGNORECASE
+    )
 
     def parse(self, raw: str) -> list[Edit]:
         """Return the valid edits in `raw`.
@@ -81,26 +89,58 @@ class RefinerResponseParser:
                 )
         return edits
 
+    def candidates(self, text: str) -> list[str]:
+        """Return the substrings of `text` that may hold the JSON array, best first.
+
+        Args:
+            text: The stripped refiner reply.
+
+        Returns:
+            The whole text, the body of its first markdown fence when it has
+            one, and the span from its first `[` to its last `]` when there
+            is one.
+        """
+        found = [text]
+        fence = self.FENCE.search(text)
+        if fence is not None:
+            found.append(fence.group(1).strip())
+        start, end = text.find("["), text.rfind("]")
+        if 0 <= start < end:
+            found.append(text[start : end + 1])
+        return found
+
+    def decode(self, text: str) -> Any:
+        """Return the first candidate of `text` that decodes as JSON.
+
+        Args:
+            text: The stripped refiner reply.
+
+        Returns:
+            The decoded value.
+
+        Raises:
+            ValueError: If no candidate decodes.
+        """
+        for candidate in self.candidates(text):
+            try:
+                return json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+        raise ValueError("refiner reply holds no JSON value")
+
     def items(self, raw: str) -> list[dict[str, Any]]:
-        """Return the JSON objects of the array in `raw`, fences stripped.
+        """Return the JSON objects of the array in `raw`.
 
         Args:
             raw: The refiner LLM's reply.
 
         Returns:
-            The dict items; empty when the reply is not a JSON array.
+            The dict items; empty when the reply holds no JSON array.
         """
         text = raw.strip()
-        if text.startswith("```"):
-            first_newline = text.find("\n")
-            if first_newline != -1:
-                text = text[first_newline + 1 :]
-            if text.endswith("```"):
-                text = text[:-3]
-        text = text.strip()
         try:
-            payload = json.loads(text)
-        except json.JSONDecodeError:
+            payload = self.decode(text)
+        except ValueError:
             logger.warning("refiner_response_not_json", preview=text[:200])
             return []
         if not isinstance(payload, list):
