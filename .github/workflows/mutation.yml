@@ -1,0 +1,90 @@
+name: mutation
+
+on:
+  schedule:
+    # Mondays at 04:17 UTC.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutmut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MUTATION_THRESHOLD: "80"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.9.x"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Sync dependencies
+        run: uv sync --frozen --all-extras
+
+      # Paths, test selection and process isolation come from [tool.mutmut]
+      # in pyproject.toml (methodos/domain and methodos/evolution).
+      - name: Run mutmut on domain and evolution
+        run: uv run mutmut run
+
+      - name: Summarize kill rates per package
+        run: |
+          uv run mutmut results --all true > mutmut-results.txt
+          uv run python - <<'PY'
+          import collections
+          import os
+          import pathlib
+          import sys
+
+          threshold = float(os.environ["MUTATION_THRESHOLD"])
+          counts = collections.defaultdict(collections.Counter)
+          for line in pathlib.Path("mutmut-results.txt").read_text().splitlines():
+              name, separator, status = line.strip().rpartition(": ")
+              if not separator or not name.startswith("methodos."):
+                  continue
+              counts[name.split(".")[1]][status] += 1
+          rows = [
+              "| package | killed | timeout | survived | other | score |",
+              "|---|---|---|---|---|---|",
+          ]
+          failed = not counts
+          for package in ("domain", "evolution"):
+              tally = counts[package]
+              total = sum(tally.values())
+              caught = tally["killed"] + tally["timeout"]
+              other = total - caught - tally["survived"]
+              score = 100.0 * caught / total if total else 0.0
+              failed = failed or score < threshold
+              rows.append(
+                  f"| {package} | {tally['killed']} | {tally['timeout']} | "
+                  f"{tally['survived']} | {other} | {score:.1f}% |"
+              )
+          summary = "\n".join([f"## Mutation score (threshold {threshold:.0f}%)", "", *rows, ""])
+          pathlib.Path("mutation-summary.md").write_text(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as step_summary:
+              step_summary.write(summary)
+          print(summary)
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mutation-results
+          path: |
+            mutation-summary.md
+            mutmut-results.txt
+          if-no-files-found: warn
+          retention-days: 30

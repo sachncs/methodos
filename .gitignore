@@ -25,6 +25,7 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 .hypothesis/
+mutants/
 site/.astro/
 site/test-results/
 site/playwright-report/
