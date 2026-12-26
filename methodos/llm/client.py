@@ -115,6 +115,43 @@ class CompletionUsage:
         ) + self.output_tokens * float(prices.get("output_cost_per_token", 0.0))
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BudgetCharge:
+    """What one dispatched provider attempt charges to a token budget.
+
+    Attributes:
+        budget: The budget selected for the request's scope.
+        system: System prompt text.
+        user: User prompt text.
+        output_tokens: Maximum tokens the provider may generate.
+        scope: The request's budget scope, for logs.
+    """
+
+    budget: TokenBudget
+    system: str
+    user: str
+    output_tokens: int
+    scope: str | None
+
+    async def reserve(self, model: str) -> None:
+        """Reserve one attempt, counting and logging a rejection.
+
+        Args:
+            model: The model the attempt is for, for metrics and logs.
+
+        Raises:
+            BudgetExceededError: If the attempt would exceed a limit.
+        """
+        try:
+            await self.budget.reserve_async(
+                system=self.system, user=self.user, output_tokens=self.output_tokens
+            )
+        except BudgetExceededError:
+            LLM_ATTEMPTS.labels(model, "budget_rejected").inc()
+            logger.warning("llm_budget_rejected", model=model, budget_scope=self.scope)
+            raise
+
+
 class LiteLLMClient:
     """Multi-provider LLM client backed by litellm.
 
@@ -155,7 +192,10 @@ class LiteLLMClient:
             budget: optional shared token budget, suitable for tenant-scoped
                 accounting when injected by the application. A
                 :class:`ScopedTokenBudget` requires `budget_scope` on every
-                request and is suitable for graph-scoped accounting.
+                request and is suitable for graph-scoped accounting. Every
+                attempt the circuit breaker admits is reserved just before it
+                is dispatched, because the provider may bill each one;
+                requests the breaker sheds are never charged.
 
         Raises:
             ValueError: If the model is empty or a numeric setting is out of
@@ -228,17 +268,24 @@ class LiteLLMClient:
                 await asyncio.shield(self.circuit_breaker.record_failure_async())
             raise
 
-    async def complete_with_retries(self, kwargs: dict[str, Any], window: asyncio.Timeout) -> str:
+    async def complete_with_retries(
+        self,
+        kwargs: dict[str, Any],
+        window: asyncio.Timeout,
+        charge: BudgetCharge | None = None,
+    ) -> str:
         """Execute provider attempts within the caller's total timeout.
 
         Args:
             kwargs: Keyword arguments for `litellm.acompletion`.
             window: The request's total-timeout context.
+            charge: What each admitted attempt reserves, when budgeted.
 
         Returns:
             The assistant text.
 
         Raises:
+            BudgetExceededError: If the budget rejects an admitted attempt.
             CircuitOpenError: If the circuit breaker sheds the attempt.
             LLMError: If a failure is permanent or every attempt failed.
         """
@@ -249,6 +296,8 @@ class LiteLLMClient:
                 LLM_ATTEMPTS.labels(self.model, "circuit_open").inc()
                 logger.warning("llm_circuit_open", model=self.model, attempt=attempt + 1)
                 raise CircuitOpenError(f"LLM provider circuit is open for model {self.model}")
+            if charge is not None:
+                await charge.reserve(self.model)
             LLM_ATTEMPTS.labels(self.model, "started").inc()
             logger.debug(
                 "llm_attempt_started",
@@ -317,6 +366,39 @@ class LiteLLMClient:
             f"LLM call to {self.model} failed after {total_attempts} attempts"
         ) from last_exc
 
+    def budget_charge(
+        self, *, system: str, user: str, budget_scope: str | None
+    ) -> BudgetCharge | None:
+        """Select the budget for `budget_scope` before any attempt is admitted.
+
+        Args:
+            system: System prompt text.
+            user: User prompt text.
+            budget_scope: The request's budget scope.
+
+        Returns:
+            What each attempt reserves, or `None` without a budget.
+
+        Raises:
+            BudgetExceededError: If the budget requires a scope the request
+                lacks.
+        """
+        if self.budget is None:
+            return None
+        try:
+            budget = self.budget.budget_for(budget_scope)
+        except BudgetExceededError:
+            LLM_ATTEMPTS.labels(self.model, "budget_rejected").inc()
+            logger.warning("llm_budget_rejected", model=self.model, budget_scope=budget_scope)
+            raise
+        return BudgetCharge(
+            budget=budget,
+            system=system,
+            user=user,
+            output_tokens=self.max_output_tokens,
+            scope=budget_scope,
+        )
+
     async def complete(
         self,
         *,
@@ -347,20 +429,11 @@ class LiteLLMClient:
             Assistant text (or JSON string if `json_schema` is set).
 
         Raises:
-            BudgetExceededError: If the token budget rejects the request.
+            BudgetExceededError: If the token budget rejects the request or
+                one of its attempts.
             LLMError: If the provider fails or the total timeout elapses.
         """
-        if self.budget is not None:
-            try:
-                await self.budget.budget_for(budget_scope).reserve_async(
-                    system=system,
-                    user=user,
-                    output_tokens=self.max_output_tokens,
-                )
-            except BudgetExceededError:
-                LLM_ATTEMPTS.labels(self.model, "budget_rejected").inc()
-                logger.warning("llm_budget_rejected", model=self.model, budget_scope=budget_scope)
-                raise
+        charge = self.budget_charge(system=system, user=user, budget_scope=budget_scope)
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -387,7 +460,7 @@ class LiteLLMClient:
 
         try:
             async with asyncio.timeout(self.timeout) as window:
-                return await self.complete_with_retries(kwargs, window)
+                return await self.complete_with_retries(kwargs, window, charge)
         except TimeoutError as exc:
             LLM_ATTEMPTS.labels(self.model, "timeout").inc()
             logger.warning("llm_request_timed_out", model=self.model, timeout_seconds=self.timeout)

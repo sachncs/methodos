@@ -832,10 +832,35 @@ class TestLiteLLMClientComplete:
     async def test_sheds_calls_when_circuit_is_open(self, completion: ScriptedCompletion) -> None:
         breaker = InMemoryCircuitBreaker(failure_threshold=1, recovery_seconds=60.0)
         await breaker.record_failure_async()
-        client = LiteLLMClient(model="gpt-4o-mini", circuit_breaker=breaker)
+        budget = InMemoryTokenBudget(max_total_tokens=100, max_input_tokens=10)
+        client = LiteLLMClient(model="gpt-4o-mini", circuit_breaker=breaker, budget=budget)
         with pytest.raises(CircuitOpenError):
             await client.complete(system="s", user="u")
         assert completion.calls == []
+        assert budget.consumed_tokens == 0, "a shed request is never charged"
+
+    async def test_charges_every_dispatched_attempt(self, completion: ScriptedCompletion) -> None:
+        completion.exceptions = [RuntimeError("transient 1"), RuntimeError("transient 2")]
+        completion.responses = [ScriptedCompletion.response("recovered")]
+        budget = InMemoryTokenBudget(max_total_tokens=100, max_input_tokens=10)
+        client = LiteLLMClient(
+            model="gpt-4o-mini", max_retries=3, max_output_tokens=5, budget=budget
+        )
+        assert await client.complete(system="s", user="u") == "recovered"
+        assert budget.consumed_tokens == 3 * 7, "two empty messages cost 2, plus 5 output"
+
+    async def test_stops_retrying_when_the_budget_runs_out(
+        self, completion: ScriptedCompletion
+    ) -> None:
+        completion.exceptions = [RuntimeError("transient") for _ in range(3)]
+        budget = InMemoryTokenBudget(max_total_tokens=14, max_input_tokens=10)
+        client = LiteLLMClient(
+            model="gpt-4o-mini", max_retries=3, max_output_tokens=5, budget=budget
+        )
+        with pytest.raises(BudgetExceededError, match="cumulative"):
+            await client.complete(system="s", user="u")
+        assert len(completion.calls) == 2
+        assert budget.consumed_tokens == 14
 
     async def test_does_not_retry_on_programmatic_error(
         self, completion: ScriptedCompletion
