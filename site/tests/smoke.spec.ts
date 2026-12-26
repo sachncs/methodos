@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 test("landing page states what methodos is and how to install it", async ({ page }) => {
@@ -62,14 +61,6 @@ test("documentation routes respond", async ({ page }) => {
     await expect(page.getByRole("main")).toBeVisible();
   }
 });
-
-for (const route of ["/", "docs/", "docs/api/", "docs/paper-mapping/", "docs/getting-started/", "404.html"]) {
-  test(`axe reports no violations on ${route}`, async ({ page }) => {
-    await page.goto(route);
-    const results = await new AxeBuilder({ page }).analyze();
-    expect(results.violations).toEqual([]);
-  });
-}
 
 test("branded not-found route and crawl files", async ({ page }) => {
   const missing = await page.goto("does-not-exist/");

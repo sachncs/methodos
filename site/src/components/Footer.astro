@@ -42,7 +42,14 @@ import { REPO, url } from "../lib/site";
   }
   .links {
     display: flex;
+    align-items: center;
     gap: 20px;
+  }
+  .brand,
+  .links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
   .links a:hover {
     color: var(--ink);

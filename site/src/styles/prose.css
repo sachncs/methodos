@@ -148,3 +148,28 @@
   background: var(--code-bg);
   font-size: 0.8125rem;
 }
+
+/* Task lists */
+.prose .task-list-item,
+.prose li:has(> .task-box) {
+  position: relative;
+  padding-left: 1.7em;
+  list-style: none;
+}
+.prose .contains-task-list {
+  padding-left: 0.4em;
+}
+.prose .task-box {
+  position: absolute;
+  top: 0.35em;
+  left: 0;
+  width: 1em;
+  height: 1em;
+  border: 1.5px solid var(--muted);
+  border-radius: 3px;
+}
+.prose .task-box--done {
+  border-color: var(--accent-text);
+  background: var(--accent-text);
+  box-shadow: inset 0 0 0 2px var(--paper);
+}

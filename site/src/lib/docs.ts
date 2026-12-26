@@ -89,7 +89,18 @@ export function transformHtml(html: string, known: Set<string>): string {
       .replace(/href="([^"]*)"/g, (_m, href: string) => `href="${escapeAttr(rewriteHref(decodeEntities(href), known))}"`)
       .replace(/<\/table>/g, "</table></div>")
       .replace(/<(h[2-4])[^>]*>([\s\S]*?)<\/\1>|<table>/g, labelTables());
-  return enhanceCallouts(enhanceCodeBlocks(out));
+  return enhanceCallouts(enhanceCodeBlocks(replaceTaskCheckboxes(out)));
+}
+
+/**
+ * GFM task-list checkboxes render as disabled, unlabelled inputs. They are
+ * status markers, not controls, so replace them with labelled glyphs.
+ */
+function replaceTaskCheckboxes(html: string): string {
+  return html.replace(/<input\b[^>]*type="checkbox"[^>]*>/g, (input) => {
+    const done = /\bchecked\b/.test(input);
+    return `<span class="task-box${done ? " task-box--done" : ""}" role="img" aria-label="${done ? "Done" : "Not done"}"></span>`;
+  });
 }
 
 /**
