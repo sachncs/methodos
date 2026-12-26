@@ -590,29 +590,17 @@ class TestPostgresEvolutionJobStore:
         )
         assert again == tenant_a
 
-    async def test_bug_concurrent_first_use_of_a_key_leaks_unique_violation(
+    async def test_concurrent_first_use_of_a_key_is_idempotent(
         self, store: PostgresEvolutionJobStore
     ) -> None:
-        """BUG (documented, not fixed): racing first uses of a key are not idempotent.
-
-        `create_or_get` reads the key with `SELECT ... FOR UPDATE`, which locks
-        nothing while no row exists, so concurrent callers all reach the
-        `INSERT`. Losers get a raw asyncpg `UniqueViolationError` instead of
-        the winning job. Only one job is ever stored, so no duplicate work is
-        queued. Flip the loser assertion when the source maps or retries this.
-        """
-        driver = PostgresAdmin.driver()
+        """Racing first uses of one key all receive the single stored job."""
         results = await asyncio.gather(
             *(
                 store.create_or_get(graph_id="g", k_rounds=1, idempotency_key="race")
-                for _ in range(6)
-            ),
-            return_exceptions=True,
+                for _ in range(12)
+            )
         )
-        jobs = {result.job_id for result in results if isinstance(result, EvolutionJob)}
-        assert len(jobs) == 1
-        losers = [result for result in results if not isinstance(result, EvolutionJob)]
-        assert all(isinstance(r, driver.exceptions.UniqueViolationError) for r in losers)
+        assert len({result.job_id for result in results}) == 1
         assert (await store.counts()).queued == 1
 
     async def test_tenant_quota_counts_only_active_jobs(

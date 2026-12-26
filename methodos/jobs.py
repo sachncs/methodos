@@ -576,6 +576,12 @@ class PostgresEvolutionJobStore:
         now = time.time()
         async with pool.acquire() as connection, connection.transaction():
             if storage_idempotency_key is not None:
+                # Serialize callers of the same key: `FOR UPDATE` locks nothing
+                # until the row exists, so racing first uses would all insert.
+                await connection.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    f"idempotency:{storage_idempotency_key}",
+                )
                 row = await connection.fetchrow(
                     "SELECT * FROM methodos_evolution_jobs WHERE idempotency_key = $1 FOR UPDATE",
                     storage_idempotency_key,
