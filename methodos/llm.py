@@ -464,6 +464,11 @@ class PostgresTokenBudget:
             if self.pricing is not None
             else 0.0
         )
+        max_cost = self.pricing.max_total_cost_usd if self.pricing is not None else float("inf")
+        if requested > self.max_total_tokens or request_cost > max_cost:
+            raise BudgetExceededError(
+                "LLM cumulative token budget exceeded for Postgres-backed budget"
+            )
         pool = await self._get_pool()
         async with pool.acquire() as connection:
             row = await connection.fetchrow(

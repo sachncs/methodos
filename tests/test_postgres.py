@@ -938,26 +938,26 @@ class TestPostgresTokenBudget:
         finally:
             await budget.close()
 
-    async def test_bug_first_reservation_bypasses_token_and_cost_ceilings(self, key: str) -> None:
-        """BUG (documented, not fixed): the first reservation for a key is unchecked.
-
-        `reserve_async` enforces the ceilings only in the `ON CONFLICT ... WHERE`
-        branch, so the initial `INSERT` for a new key stores any amount. The
-        SQLite budget rejects the same request. This test pins the current
-        behaviour; flip the assertions when the source is fixed.
-        """
+    @pytest.mark.parametrize(("max_total_tokens", "output_tokens"), [(10, 500), (10_000, 500)])
+    async def test_first_reservation_respects_token_and_cost_ceilings(
+        self, key: str, max_total_tokens: int, output_tokens: int
+    ) -> None:
+        """A new key's first reservation is checked like every later one."""
         pricing = TokenPricing(
             max_total_cost_usd=0.001, input_cost_per_1k_usd=0.0, output_cost_per_1k_usd=1.0
         )
         budget = PostgresTokenBudget(
-            dsn=POSTGRES_DSN, key=key, max_total_tokens=10, max_input_tokens=10, pricing=pricing
+            dsn=POSTGRES_DSN,
+            key=key,
+            max_total_tokens=max_total_tokens,
+            max_input_tokens=10,
+            pricing=pricing,
         )
         try:
-            await budget.reserve_async(system="", user="", output_tokens=500)
-            assert budget.consumed_tokens == 502
-            assert budget.consumed_cost_usd == pytest.approx(0.5)
             with pytest.raises(BudgetExceededError):
-                await budget.reserve_async(system="", user="", output_tokens=1)
+                await budget.reserve_async(system="", user="", output_tokens=output_tokens)
+            assert budget.consumed_tokens == 0
+            assert budget.consumed_cost_usd == 0.0
         finally:
             await budget.close()
 
