@@ -1,15 +1,112 @@
 # Compatibility and release policy
 
-Methodos follows semantic versioning for the Python package and uses explicit
+methodos follows semantic versioning for the Python package and uses explicit
 `schema_version` values for persisted graphs. A release may add fields with
 safe defaults, but it must not silently reinterpret existing graph data.
 
-Breaking changes require:
+While the version is 0.x, a minor release may break the Python API. Breaks are
+made outright, with no compatibility shims, aliases or deprecated re-exports,
+and every one is listed in `CHANGELOG.md` and on this page. From 1.0, breaking
+changes require:
 
 1. a major version increment;
 2. an entry in `CHANGELOG.md`;
 3. migration code and migration tests for persisted data; and
 4. updated API documentation and examples.
+
+What is pinned by tests, so a change to it is always deliberate:
+
+- the exported names of every public module and the list of protocols
+  (`tests/test_public_api.py`);
+- the REST contract, CLI output and persisted record formats (golden snapshots
+  in `tests/golden/`);
+- the Prometheus metric names used by alerts and dashboards
+  (`tests/test_metrics_contract.py`).
+
+## Upgrading from 0.1.0 to 0.2.0
+
+0.2.0 reorganises the package into subpackages and replaces module-level
+functions with classes. The REST API, the CLI commands and the stored data
+stay compatible: no data migration is needed, and the only schema change is
+that `Attribute.condition` now accepts `null`. Python code that imported
+anything other than the top-level `methodos` names needs the changes below.
+
+### Modules moved
+
+| 0.1.0 | 0.2.0 |
+|---|---|
+| `methodos.schema` | `methodos.domain.schema` (graph models) and `methodos.domain.edits` (`Edit` and the edit models) |
+| `methodos.graph` | `methodos.domain.analysis`, `methodos.domain.locality`, `methodos.domain.edits` |
+| `methodos.repo` | `methodos.storage` (`contracts`, `filesystem`, `sqlite`, `postgres`, `vector`, `settings`, `backends`) |
+| `methodos.llm` (module) | `methodos.llm` package (`client`, `retry`, `budget`, `breaker`, `errors`) |
+| `methodos.jobs` (module) | `methodos.jobs` package (`models`, `store`, `worker`, `runner`) |
+| `methodos.evolution` (module) | `methodos.evolution` package (`engine`, `rollout`, `refiner`, `gate`, `memory`) |
+| `methodos.service` (module) | `methodos.service` package (`app`, `settings`, `security`, `middleware`, `routes`, `models`, `errors`, `budgets`, `runners`, `metrics`) |
+
+The top-level `methodos` package still exports `PGAdapter`, `Solver`,
+`AgentState`, `GuidanceCache`, the graph and edit models, `LLMClient` and
+`LiteLLMClient`, and now also `EvolutionEngine`, `Repository`,
+`StorageSettings`, `Task` and `Trajectory`.
+
+### Functions replaced by classes
+
+| Removed in 0.2.0 | Use instead |
+|---|---|
+| `methodos.repo.build_repository()` | `StorageSettings.from_env().open()` |
+| `methodos.service.create_app(...)` | `ApiApplication(...).build()` or `ApiApplication.from_env(...).build()` |
+| `graph.match_node` | `ActionMatcher.match` |
+| `graph.neighborhood` | `NeighborhoodExtractor.extract` |
+| `graph.validate`, `has_cycle`, `has_reachable_terminal`, `has_path_to`, `adjacency`, `infer_terminals` | `GraphAnalyzer` methods |
+| `graph.apply_edits`, `graph.apply_single` | `GraphEditor.apply` and each edit's `apply` method |
+| `guidance.generate_guidance`, `format_graph_for_prompt`, `format_trajectory_window` | `GuidanceGenerator.generate`, `GuidancePrompt` |
+| `evolution.run_rollout`, `execute_action` | `RolloutRunner.run`, `RolloutRunner.run_all` |
+| `evolution.score`, `mean_score` | `RolloutBatch.scores`, `RolloutBatch.mean_score` |
+| `evolution.tail_concat`, `repo.tail_tokens` | `TraceTail.render`, `TokenTail.truncate` |
+| `evolution.propose_edits` | `Refiner.propose` |
+| `evolution.parse_refiner_response`, `item_to_edit` | `RefinerResponseParser.parse` |
+| `evolution.validate_candidate` | `StructuralCheck.prepare` |
+| `llm.is_retryable_provider_error` | `RetryPolicy.is_retryable` |
+| `repo.validate_storage_component` | `StorageComponent.validate` |
+| `service.validate_graph_id`, `validate_tenant_id`, `validate_idempotency_key`, `validate_cors_origins`, `validate_runtime_mode` | `RequestValidator` static methods |
+| `service.parse_api_key_roles`, `validate_api_key_roles` | `ApiKeyRoles.parse`, `ApiKeyRoles.validate_keys` |
+
+### Protocols merged or renamed
+
+| 0.1.0 | 0.2.0 |
+|---|---|
+| The eight repository protocols `Repository`, `AtomicRepository`, `VersionedRepository`, `SnapshotRepository`, `EvolutionAuditRepository`, `LifecycleRepository`, `RateLimitRepository`, `BackupRepository` | `Repository` (graphs, revisions, snapshots, trajectories, evolution events, lifecycle), `RateLimiter`, `BackupStore` |
+| `EvolutionJobStore`, `EvolutionJobLeaseStore`, `EvolutionJobMetricsStore` | `JobStore` |
+| `AsyncTokenBudget`, `ScopedAsyncTokenBudget` (protocols) and the `TokenBudget` class | `TokenBudget` (protocol, with `budget_for(scope)`), `InMemoryTokenBudget` (the old in-process class) |
+| `AsyncCircuitBreaker` (protocol) and the `CircuitBreaker` class | `CircuitBreaker` (protocol), `InMemoryCircuitBreaker` (the old in-process class) |
+| `methodos.service.EvolutionJobStatus` | `methodos.jobs.EvolutionJobStatus` |
+
+### Behaviour changes
+
+These follow the paper more closely (see [Paper mapping](paper-mapping.md)):
+
+- Cycles in a candidate graph are repaired by removing cycle-closing edges
+  instead of rejecting the candidate (`GraphAnalyzer.repair_cycles`).
+- An `EditDeleteEdge` removes every edge between its endpoints, and a batch
+  applies deletions before additions (`GraphEditor.ordered`).
+- `Attribute.condition` may be `None` for an unconditional transition.
+- Task scores may be fractional in `[0, 1]` through a `TaskScorer`; scores
+  outside that range raise `ValueError`.
+- `EvolutionEngine(train_batch_size=S)` draws training batches in sequential
+  strides; the default still uses the whole training split every round.
+- The rejection memory stores the full edits plus the validation score or the
+  structural diagnostics, and the refiner sees them.
+- The guidance cache key includes the query and the trajectory window
+  (`GuidanceKey`), so different queries never share guidance.
+- One `L_max` default, `Refiner.DEFAULT_L_MAX_TOKENS` (8000 tokens).
+- New opt-in `PairedBootstrapGate`; the default gate is still the paper's
+  `>=` rule (`MeanScoreGate`).
+- Log event names changed to `snake_case` events with key-value context (for
+  example `sqlite_backup_created` instead of a sentence). Log-based alerts
+  must use the names in [Operations](operations.md#structured-log-events).
+- `aiosqlite` is no longer a dependency; SQLite runs through `sqlite3` in
+  worker threads.
+
+## Releases
 
 The CI release workflow validates tagged releases before publishing generated
 release notes, Python distribution artifacts, and a `release-manifest.json`
@@ -20,7 +117,7 @@ Operators can validate that binding before deployment with:
 
 ```bash
 uv run python scripts/verify_release_manifest.py release-manifest.json \
-  --package-version 0.1.0 \
+  --package-version 0.2.0 \
   --source-revision <verified-commit-sha> \
   --image ghcr.io/sachncs/methodos@sha256:<verified-digest>
 ```

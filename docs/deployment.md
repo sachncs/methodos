@@ -1,7 +1,8 @@
 # Deployment
 
-`methodos` ships as a single Python package plus a self-hosted FastAPI
-service. Production deployment uses Docker; development uses `uv`.
+`methodos` ships as one Python package that includes a self-hosted FastAPI
+service. Production deployments use the Docker image in `docker/`;
+development uses `uv`.
 
 ## Requirements
 
@@ -13,15 +14,24 @@ service. Production deployment uses Docker; development uses `uv`.
 
 ## Install
 
+methodos is not published on PyPI. Install it from GitHub, with extras as
+needed:
+
 ```bash
-pip install methodos              # core
-pip install methodos[eval]        # adds datasets/pandas/tiktoken for HotpotQA
-pip install methodos[vec]         # adds sqlite-vec for fuzzy match
-pip install methodos[postgres]    # adds the pooled Postgres repository
-pip install methodos[dev]         # pytest, ruff, mypy, hypothesis for development
+pip install "git+https://github.com/sachncs/methodos"                     # core (SQLite)
+pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos" # pooled Postgres repository
+pip install "methodos[vec] @ git+https://github.com/sachncs/methodos"      # sqlite-vec node matching
 ```
 
-## Environment Variables
+The `eval` extra (HotpotQA harness) and `dev` extra (test and lint tools) are
+meant for a source checkout: `uv sync --all-extras`.
+
+## Environment variables
+
+Storage is configured by `StorageSettings` (`PGRAPH_*`), the service by
+`ServiceSettings` and `TokenBudgetSettings` (`METHODOS_*`), and logging by
+`LoggingConfigurator`. All of them validate at startup and name the variable
+in the error, so a misconfigured process fails before it serves traffic.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -43,6 +53,9 @@ pip install methodos[dev]         # pytest, ruff, mypy, hypothesis for developme
 | `METHODOS_RATE_LIMIT_PER_MINUTE` | `0` | request limit; Postgres and SQLite use shared windows, filesystem remains per-process; `0` disables it |
 | `METHODOS_MAX_BODY_BYTES` | `1048576` | maximum streamed HTTP request body size; oversized requests return `413` |
 | `METHODOS_BODY_READ_TIMEOUT_SECONDS` | `10` | maximum wait for each request-body chunk; slow clients receive `408` |
+| `METHODOS_CORS_ORIGINS` | — | comma-separated browser origins (`https://app.example.com`); wildcards are rejected |
+| `METHODOS_LOG_LEVEL` | `INFO` | minimum log level (`DEBUG`, `INFO`, `WARNING`, ...); `methodos -v` forces `DEBUG` |
+| `METHODOS_LOG_FORMAT` | `console` | `console` for key-value text or `json` for one JSON object per line |
 | `METHODOS_TOKEN_BUDGET_TOTAL` | — | optional cumulative LLM token ceiling per `tenant:graph` scope; must be paired with input ceiling |
 | `METHODOS_TOKEN_BUDGET_INPUT` | — | optional per-request estimated input-token ceiling per `tenant:graph` scope; must be paired with total ceiling |
 | `METHODOS_TOKEN_BUDGET_COST_USD` | — | optional cumulative estimated USD ceiling; must be paired with both per-1K token prices |
@@ -52,12 +65,15 @@ pip install methodos[dev]         # pytest, ruff, mypy, hypothesis for developme
 ## CLI
 
 ```bash
-methodos init                   # create default graph
-methodos inspect                # show summary
-methodos serve                  # start FastAPI on 127.0.0.1:8000
-methodos replay                 # print recent trajectories
-methodos eval hotpotqa --n 200  # run paired HotpotQA eval
+methodos init --graph-id my-graph     # create an empty graph
+methodos inspect --graph-id my-graph  # show a summary
+methodos serve                        # start FastAPI on 127.0.0.1:8000
+methodos replay --graph-id my-graph   # print recent trajectories
+methodos backup /secure/backups/methodos.db
 ```
+
+`methodos eval --benchmark hotpotqa --n 200` runs the HotpotQA harness from a
+source checkout with the `eval` extra; see [Evaluation](evaluation.md).
 
 ## Hosted Service (REST)
 
@@ -66,8 +82,8 @@ methodos eval hotpotqa --n 200  # run paired HotpotQA eval
 uvicorn methodos.service:app --reload --host 127.0.0.1 --port 8000
 
 # Docker
-METHODOS_API_KEYS='replace-with-a-long-key' \\
-METHODOS_API_KEY_ROLES='replace-with-a-long-key=reader|writer|operator' \\
+METHODOS_API_KEYS='replace-with-a-long-key' \
+METHODOS_API_KEY_ROLES='replace-with-a-long-key=reader|writer|operator' \
 docker compose -f docker/compose.yml up methodos
 ```
 
@@ -119,13 +135,17 @@ and do not expose the port beyond the local host.
 - [ ] Behind a reverse proxy with TLS termination; the service itself is
       plaintext HTTP.
 - [ ] Scrape `/health` for liveness and `/ready` for repository readiness.
-- [ ] Send `methodos.service:app` access logs to your log aggregator and
-      include the `x-request-id` response header in request traces.
+- [ ] Set `METHODOS_LOG_FORMAT=json`, ship standard error to your log
+      aggregator, and index the `request_id`, `tenant_id`, `graph_id` and
+      `job_id` fields (see [Operations](operations.md#structured-log-events)).
 - [ ] Configure an OpenTelemetry tracer provider/exporter in the deployment
       environment if distributed traces are required; the service emits
       correlated HTTP spans without forcing a vendor.
 
 ### Endpoints
+
+The [API reference](api.md#rest-endpoints) has the generated endpoint table;
+this one adds the status codes operators see most.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
@@ -201,39 +221,52 @@ database only after validating it and completing the appropriate cutover.
 
 ### Durable evolution queue
 
-The HTTP factory deliberately does not create a scheduler or worker implicitly.
-Production hosts should construct a durable runner and supervise its worker
-process explicitly. The store-backed runner can reject overload atomically per
-tenant and per graph:
+`ApiApplication` never creates a scheduler or worker on its own. A production
+host builds a durable runner for the API process and supervises a worker
+process separately. The store-backed runner rejects overload atomically per
+tenant and per graph (HTTP 429):
 
 ```python
+import asyncio
+from pathlib import Path
+
 from methodos.jobs import (
+    EvolutionJob,
     EvolutionJobWorker,
     SQLiteEvolutionJobStore,
     StoreBackedEvolutionRunner,
 )
-from methodos.service import create_app
+from methodos.service import ApiApplication
 
-jobs = SQLiteEvolutionJobStore("/data/evolution-jobs.db")
-runner = StoreBackedEvolutionRunner(
-    jobs,
-    max_active_jobs=16,
-    max_active_jobs_per_graph=2,
-)
-app = create_app(evolution_runner=runner)
+# In the container, put the database on the /data volume.
+jobs = SQLiteEvolutionJobStore(Path("evolution-jobs.db"))
+runner = StoreBackedEvolutionRunner(jobs, max_active_jobs=16, max_active_jobs_per_graph=2)
+app = ApiApplication.from_env(evolution_runner=runner).build()  # API process
+
+
+class EngineExecutor:
+    """Host-provided EvolutionJobExecutor: run EvolutionEngine for the job's graph."""
+
+    async def execute(self, job: EvolutionJob) -> None:
+        print(f"evolve {job.graph_id} for {job.k_rounds} rounds")
+
+
+worker = EvolutionJobWorker(jobs, EngineExecutor(), max_attempts=3, lease_seconds=300.0)
+print(asyncio.run(worker.run_once()))  # False: no job was queued
+# The worker process runs: asyncio.run(worker.run_forever(stop_event))
 ```
 
-Use `PostgresEvolutionJobStore` for horizontally scaled deployments. Run an
-`EvolutionJobWorker` with the same store in a separately supervised worker
-process and inject an environment-specific `EvolutionJobExecutor`; the API
-process should not execute LLM work inline.
+Use `PostgresEvolutionJobStore` for horizontally scaled deployments. Pass the
+worker to `ApiApplication(evolution_worker=...)` in the process that owns it to
+export its liveness through `/metrics`. The API process should not run LLM
+work inline.
 
-## Migration (planned for v2)
+## Schema migrations
 
-`schema_version: Literal[1]` is currently fixed. Repository startup uses a
-forward-only migration runner, but no version 2 migration exists yet. Treat
-schema_version as the only supported version and rebuild graphs via the CLI on
-upgrade; do not manually edit production databases.
+Graph documents have `schema_version: Literal[1]`. SQLite and Postgres
+repositories run a forward-only `MigrationRunner` at startup; no data
+migration exists yet, and 0.2.0 needs none (see
+[Compatibility](compatibility.md)). Do not edit production databases by hand.
 
 ## Scaling
 

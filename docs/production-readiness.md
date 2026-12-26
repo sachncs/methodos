@@ -1,11 +1,40 @@
 # Production-readiness audit
 
 This document records the repository-wide review performed against the local
-checkout. Items marked **done** are implemented in the current worktree;
-items marked **open** are the remaining work required before calling the
-system production-ready.
+checkout. Items marked **done** are implemented in the current tree; items
+marked **open** are the remaining work required before calling the system
+production-ready.
 
-## Done in this worktree
+## Done in the 0.2.0 refactor
+
+- The package is split into `domain`, `guidance`, `adapter`, `evolution`,
+  `llm`, `storage`, `jobs`, `service` and `cli` with import-linter layer
+  contracts (`uv run lint-imports`); see [Architecture](architecture.md).
+- Module-level functions, nested functions, lambdas and underscore names are
+  gone. `tests/conventions/test_code_conventions.py` requires zero violations
+  repo-wide.
+- The public API and the exact list of 16 protocols are pinned by
+  `tests/test_public_api.py`; breaking changes are listed in
+  [Compatibility](compatibility.md) without shims.
+- Golden snapshots pin the REST contract (tenancy, idempotency, rate-limit
+  headers), CLI output, persisted records and the backup round trip.
+- Every state change emits a structured `snake_case` event; the service binds
+  `request_id`, `tenant_id`, `graph_id` and `job_id` context, and
+  `tests/test_log_events.py` asserts the events operators rely on.
+- OpenTelemetry spans cover HTTP requests, storage operations, LLM attempts
+  and failover, job execution and lease renewal.
+- The request body is replayed by a pure-ASGI `RequestHardeningMiddleware`
+  with `BufferedReceive` instead of private Starlette attributes.
+- Algorithm 1 follows the paper more closely (sequential training strides,
+  cycle repair, full rejection memory, fractional scores, one `L_max`), with
+  an opt-in `PairedBootstrapGate` measured by `scripts/gate_simulation.py`.
+- The HotpotQA harness writes run manifests and per-task results and compares
+  seeds with paired bootstrap intervals; no local results are published yet
+  (see [Evaluation](evaluation.md)).
+- Documentation is generated or checked against the code: `docs/api.md` is
+  generated from docstrings with griffe.
+
+## Done before 0.2.0
 
 - Static product site migrated from React/Vite/Tailwind to Astro.
 - GitHub Pages uses the official artifact/deploy workflow; no Jekyll files or
@@ -34,8 +63,8 @@ system production-ready.
   request identifiers are never metric labels.
 - Optional API-key authentication and explicit CORS origins are supported.
 - Optional bounded per-process request limiting returns 429 with `Retry-After`.
-- Engineering boundaries and structural polymorphism are documented in
-  `docs/engineering.md`.
+- Engineering boundaries, house rules and structural polymorphism are
+  documented in [Engineering principles](engineering.md).
 - API errors use a stable envelope with error codes and request IDs.
 - Graph updates use optimistic concurrency via revision tokens and `If-Match`.
 - Evolution finalization uses repository compare-and-swap when the configured
@@ -213,8 +242,8 @@ system production-ready.
    control.
 8. Service configuration parsing now rejects malformed, negative, NaN, and
    infinite numeric values, incomplete pricing budgets, and readiness-probe
-   failures with explicit tests; the full local suite currently reports 96.05%
-   coverage.
+   failures with explicit tests; the full suite with Postgres reports 99%
+   branch coverage of `methodos/` against the 95% gate.
 
 ### Persistence and data integrity
 
