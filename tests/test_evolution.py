@@ -13,7 +13,8 @@ from pydantic import BaseModel
 from methodos.adapter import Solver
 from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
 from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
-from methodos.evolution import EvolutionEngine, validate_candidate
+from methodos.evolution.engine import EvolutionEngine
+from methodos.evolution.gate import AcceptanceGate, MeanScoreGate, StructuralCheck
 from methodos.evolution.memory import RejectionMemory
 from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
@@ -347,17 +348,17 @@ class TestRefiner:
 
 
 # ----------------------------------------------------------------------------
-# validate_candidate
+# StructuralCheck
 # ----------------------------------------------------------------------------
 
 
-class TestValidateCandidate:
+class TestStructuralCheck:
     def test_returns_new_graph_on_success(self) -> None:
         graph = make_sample_graph()
         attr = Attribute(condition="verified", guidance="loop back", pitfalls="skip")
         # Add a new node with an edge to the terminal — every node can
         # still reach the terminal, so validation passes.
-        candidate = validate_candidate(
+        candidate = StructuralCheck().candidate(
             graph,
             [
                 EditAddNode(node=Node(id="verify", description="verify answer")),
@@ -379,7 +380,7 @@ class TestValidateCandidate:
     def test_returns_none_on_malformed_edit(self) -> None:
         graph = make_sample_graph()
         # Add a node that already exists → raises in apply_edits
-        result = validate_candidate(
+        result = StructuralCheck().candidate(
             graph,
             [EditAddNode(node=Node(id="search"))],  # duplicate
         )
@@ -410,7 +411,7 @@ class TestValidateCandidate:
                 attribute=attr,
             )
         )
-        candidate = validate_candidate(graph, [cycle_edit], allow_cycles=False)
+        candidate = StructuralCheck(allow_cycles=False).candidate(graph, [cycle_edit])
         assert candidate is None
 
     def test_allows_cycles_when_enabled(self) -> None:
@@ -424,10 +425,8 @@ class TestValidateCandidate:
             ],
             terminal_ids={"a", "b"},
         )
-        candidate = validate_candidate(
-            graph,
-            [EditDeleteNode(node_id="a")],
-            allow_cycles=True,
+        candidate = StructuralCheck(allow_cycles=True).candidate(
+            graph, [EditDeleteNode(node_id="a")]
         )
         assert candidate is not None  # node a deleted, still valid
 
@@ -551,6 +550,40 @@ class ScriptedRoundLLM(LLMClient):
 
     def is_refiner_call(self, index: int) -> bool:
         return "Propose a JSON array of edits." in self.calls[index]
+
+
+class RejectAllGate:
+    """Acceptance gate that rejects every candidate."""
+
+    def accepts(self, *, candidate: RolloutBatch, incumbent: RolloutBatch) -> bool:
+        del candidate, incumbent
+        return False
+
+
+class TestMeanScoreGate:
+    """The paper's `S_cand >= S_prev` rule."""
+
+    @staticmethod
+    def batch(*successes: bool) -> RolloutBatch:
+        trajectory = Trajectory(task=Task(query="q"), steps=(), score=0.0)
+        return RolloutBatch(
+            results=tuple(RolloutResult(trajectory=trajectory, success=s) for s in successes)
+        )
+
+    def test_accepts_equal_scores(self) -> None:
+        assert MeanScoreGate().accepts(candidate=self.batch(True), incumbent=self.batch(True))
+
+    def test_accepts_improvement(self) -> None:
+        assert MeanScoreGate().accepts(candidate=self.batch(True), incumbent=self.batch(False))
+
+    def test_rejects_regression(self) -> None:
+        assert not MeanScoreGate().accepts(
+            candidate=self.batch(True, False), incumbent=self.batch(True, True)
+        )
+
+    def test_satisfies_protocol(self) -> None:
+        assert isinstance(MeanScoreGate(), AcceptanceGate)
+        assert isinstance(RejectAllGate(), AcceptanceGate)
 
 
 class TestEvolutionEngineRun:
@@ -701,10 +734,6 @@ class TestEvolutionEngineRun:
         assert (await repo.load_graph(graph.id)).revision == 1
 
     async def test_persists_rejected_score_event(self) -> None:
-        class ScoreRejectingEngine(EvolutionEngine):
-            async def score_validation(self, graph: ProceduralGraph) -> float:
-                return 0.0 if "verify" in graph.nodes else 1.0
-
         llm = ScriptedRoundLLM(
             lambda i, user: (
                 json.dumps(
@@ -743,7 +772,8 @@ class TestEvolutionEngineRun:
             )
         )
         repo = InMemoryRepository()
-        engine = ScoreRejectingEngine(
+        engine = EvolutionEngine(
+            gate=RejectAllGate(),
             llm=llm,
             repo=repo,
             train_tasks=[Task(query="t")],
