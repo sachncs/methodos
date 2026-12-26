@@ -1,8 +1,8 @@
 """LLM clients, retry policy, token budgets and circuit breakers."""
 
 from methodos.llm.breaker import (
-    AsyncCircuitBreaker,
     CircuitBreaker,
+    InMemoryCircuitBreaker,
     PostgresCircuitBreaker,
     SQLiteCircuitBreaker,
 )
@@ -20,11 +20,11 @@ from methodos.llm.errors import BudgetExceededError, CircuitOpenError, LLMError
 from methodos.llm.retry import RetryPolicy
 
 __all__ = [
-    "AsyncCircuitBreaker",
     "BudgetExceededError",
     "CircuitBreaker",
     "CircuitOpenError",
     "FailoverLLMClient",
+    "InMemoryCircuitBreaker",
     "InMemoryTokenBudget",
     "LLMClient",
     "LLMError",

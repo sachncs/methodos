@@ -20,7 +20,7 @@ from opentelemetry import trace
 from prometheus_client import Counter
 from pydantic import BaseModel
 
-from methodos.llm.breaker import AsyncCircuitBreaker, CircuitBreaker
+from methodos.llm.breaker import CircuitBreaker, InMemoryCircuitBreaker
 from methodos.llm.budget import TokenBudget
 from methodos.llm.errors import BudgetExceededError, CircuitOpenError, LLMError
 from methodos.llm.retry import RetryPolicy
@@ -82,7 +82,7 @@ class LiteLLMClient:
         retry_backoff_seconds: float = 0.25,
         max_retry_backoff_seconds: float = 8.0,
         max_output_tokens: int = 2048,
-        circuit_breaker: AsyncCircuitBreaker | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
         budget: TokenBudget | None = None,
     ) -> None:
         """Initialize the LiteLLM-backed client.
@@ -124,7 +124,7 @@ class LiteLLMClient:
         self.api_base = api_base
         self.timeout = timeout_seconds
         self.max_output_tokens = max_output_tokens
-        self.circuit_breaker: AsyncCircuitBreaker = circuit_breaker or CircuitBreaker()
+        self.circuit_breaker: CircuitBreaker = circuit_breaker or InMemoryCircuitBreaker()
         self.budget = budget
 
     async def close(self) -> None:

@@ -29,8 +29,8 @@ from methodos.jobs import (
     PostgresEvolutionJobStore,
 )
 from methodos.llm import (
-    AsyncCircuitBreaker,
     BudgetExceededError,
+    CircuitBreaker,
     PostgresCircuitBreaker,
     PostgresTokenBudget,
     SQLiteCircuitBreaker,
@@ -171,12 +171,12 @@ class BreakerScenario:
     """Drive a durable breaker through its full state machine.
 
     Both `SQLiteCircuitBreaker` and `PostgresCircuitBreaker` implement the
-    `AsyncCircuitBreaker` protocol, so one script checks both. The breaker
+    `CircuitBreaker` protocol, so one script checks both. The breaker
     must use `failure_threshold=2` and `recovery_seconds=RECOVERY_SECONDS`.
     """
 
     @staticmethod
-    async def exercise(breaker: AsyncCircuitBreaker) -> None:
+    async def exercise(breaker: CircuitBreaker) -> None:
         """Assert closed, open, half-open, re-open and close transitions.
 
         Args:

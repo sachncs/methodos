@@ -1,6 +1,6 @@
 """Circuit breakers that shed provider calls after repeated failures.
 
-Every breaker implements the single :class:`AsyncCircuitBreaker` protocol, so
+Every breaker implements the single :class:`CircuitBreaker` protocol, so
 :class:`~methodos.llm.LiteLLMClient` drives the in-memory, SQLite and Postgres
 breakers the same way.
 """
@@ -20,7 +20,7 @@ logger = structlog.get_logger(__name__)
 
 
 @runtime_checkable
-class AsyncCircuitBreaker(Protocol):
+class CircuitBreaker(Protocol):
     """Contract every circuit breaker satisfies."""
 
     async def allow_request_async(self) -> bool:
@@ -40,7 +40,7 @@ class AsyncCircuitBreaker(Protocol):
         ...
 
 
-class CircuitBreaker:
+class InMemoryCircuitBreaker:
     """Small process-local circuit breaker for one upstream provider.
 
     The breaker is deliberately dependency-free. Deployments with multiple

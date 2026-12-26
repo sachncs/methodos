@@ -15,11 +15,11 @@ from pydantic import BaseModel
 
 import methodos.llm.client as client_module
 from methodos.llm import (
-    AsyncCircuitBreaker,
     BudgetExceededError,
     CircuitBreaker,
     CircuitOpenError,
     FailoverLLMClient,
+    InMemoryCircuitBreaker,
     InMemoryTokenBudget,
     LiteLLMClient,
     LLMClient,
@@ -528,7 +528,7 @@ class TestFailoverLLMClient:
 class TestCircuitBreaker:
     async def test_opens_and_recovers(self) -> None:
         """Repeated provider failures shed work, then permit a recovery probe."""
-        breaker = CircuitBreaker(failure_threshold=2, recovery_seconds=5.0)
+        breaker = InMemoryCircuitBreaker(failure_threshold=2, recovery_seconds=5.0)
         await breaker.record_failure_async()
         assert await breaker.allow_request_async()
         await breaker.record_failure_async()
@@ -542,16 +542,16 @@ class TestCircuitBreaker:
 
     def test_rejects_invalid_configuration(self) -> None:
         with pytest.raises(ValueError, match="failure_threshold"):
-            CircuitBreaker(failure_threshold=0)
+            InMemoryCircuitBreaker(failure_threshold=0)
         with pytest.raises(ValueError, match="recovery_seconds"):
-            CircuitBreaker(recovery_seconds=0)
+            InMemoryCircuitBreaker(recovery_seconds=0)
 
     def test_implementations_satisfy_the_protocol(self, tmp_path: Path) -> None:
-        assert isinstance(CircuitBreaker(), AsyncCircuitBreaker)
-        assert isinstance(RecordingBreaker(), AsyncCircuitBreaker)
+        assert isinstance(InMemoryCircuitBreaker(), CircuitBreaker)
+        assert isinstance(RecordingBreaker(), CircuitBreaker)
         assert isinstance(
             SQLiteCircuitBreaker(database_path=tmp_path / "circuit.db", key="k"),
-            AsyncCircuitBreaker,
+            CircuitBreaker,
         )
 
 
@@ -752,7 +752,7 @@ class TestLiteLLMClientComplete:
         assert "always fails" in str(excinfo.value.__cause__)
 
     async def test_sheds_calls_when_circuit_is_open(self, completion: ScriptedCompletion) -> None:
-        breaker = CircuitBreaker(failure_threshold=1, recovery_seconds=60.0)
+        breaker = InMemoryCircuitBreaker(failure_threshold=1, recovery_seconds=60.0)
         await breaker.record_failure_async()
         client = LiteLLMClient(model="gpt-4o-mini", circuit_breaker=breaker)
         with pytest.raises(CircuitOpenError):
