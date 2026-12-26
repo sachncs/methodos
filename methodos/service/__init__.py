@@ -41,7 +41,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Message
 
 from methodos import __version__
-from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import generate_guidance
 from methodos.jobs import (
@@ -1038,9 +1038,11 @@ def create_app(
         # Match the most recent action to a node; fall back to full graph
         # on miss (paper §3.2).
         last_action = request.trajectory[-1][0] if request.trajectory else "Start"
-        node_id = match_node(last_action, graph.nodes)
+        node_id = ActionMatcher().match(last_action, graph.nodes)
         sub = (
-            neighborhood(graph, node_id, h=request.guidance_hops) if node_id is not None else graph
+            NeighborhoodExtractor(hops=request.guidance_hops).extract(graph, node_id)
+            if node_id is not None
+            else graph
         )
 
         steps = request.trajectory

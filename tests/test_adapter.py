@@ -10,7 +10,7 @@ from methodos.adapter import (
     PGAdapter,
     Solver,
 )
-from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from tests.conftest import (
     ScriptedLLM,
     SequenceSolver,
@@ -306,16 +306,16 @@ class TestPGAdapterStep:
         # Verify the helper directly (adapter construction is covered
         # by other tests). The 2-hop neighborhood from "search" is
         # {"search", "answer"}.
-        sub = neighborhood(graph, "search", h=2)
+        sub = NeighborhoodExtractor(hops=2).extract(graph, "search")
         assert set(sub.nodes.keys()) == {"search", "answer"}
 
 
 class TestMatchNodeIntegration:
-    """Smoke test that adapter uses `match_node` from `methodos.domain.graph`."""
+    """Smoke test for `ActionMatcher` on the sample graph."""
 
     def test_match_node_called_with_last_action(self) -> None:
         graph = make_sample_graph()
-        # Direct verification: match_node on the sample graph nodes.
-        assert match_node("start", graph.nodes) == "start"
-        assert match_node("answer", graph.nodes) == "answer"
-        assert match_node("nope", graph.nodes) is None
+        # Direct verification: ActionMatcher on the sample graph nodes.
+        assert ActionMatcher().match("start", graph.nodes) == "start"
+        assert ActionMatcher().match("answer", graph.nodes) == "answer"
+        assert ActionMatcher().match("nope", graph.nodes) is None

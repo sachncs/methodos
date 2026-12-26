@@ -21,7 +21,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import generate_guidance
 from methodos.llm import LLMClient
@@ -152,15 +152,15 @@ class PGAdapter:
     async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str:
         """Run one agent step: guidance → solver.
 
-        Implements paper Eq. 2: locate the active node via `match_node`,
+        Implements paper Eq. 2: locate the active node via `ActionMatcher`,
         extract its h-hop neighborhood, generate the guidance paragraph
         (cached on `(graph_id, last_action, last_obs)`), then call the
         solver with an `AgentState` carrying the formatted context.
         """
         last_action, last_obs = self.tail_key(trajectory)
-        node_id = match_node(last_action, self.graph.nodes)
+        node_id = ActionMatcher().match(last_action, self.graph.nodes)
         sub = (
-            neighborhood(self.graph, node_id, h=self.guidance_hops)
+            NeighborhoodExtractor(hops=self.guidance_hops).extract(self.graph, node_id)
             if node_id is not None
             else self.graph
         )

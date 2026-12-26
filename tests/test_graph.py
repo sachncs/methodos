@@ -1,4 +1,4 @@
-"""Tests for `methodos.domain.graph` pure functions."""
+"""Tests for `methodos.domain` edits, analysis and locality."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from methodos.domain.edits import (
     EditUpdateAttr,
     GraphEditor,
 )
-from methodos.domain.graph import match_node, neighborhood
+from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import (
     Attribute,
     Edge,
@@ -39,18 +39,18 @@ def edge(src: str, dst: str, *, relation: Relation = Relation.LEADS_TO) -> Edge:
 
 
 class TestMatchNode:
-    """`match_node` exact-string matching."""
+    """`ActionMatcher` exact-string matching."""
 
     def test_hit_returns_node_id(self) -> None:
         nodes = {"foo": Node(id="foo"), "bar": Node(id="bar")}
-        assert match_node("foo", nodes) == "foo"
+        assert ActionMatcher().match("foo", nodes) == "foo"
 
     def test_miss_returns_none(self) -> None:
         nodes = {"foo": Node(id="foo")}
-        assert match_node("quux", nodes) is None
+        assert ActionMatcher().match("quux", nodes) is None
 
     def test_empty_nodes_returns_none(self) -> None:
-        assert match_node("foo", {}) is None
+        assert ActionMatcher().match("foo", {}) is None
 
     def test_hit_on_empty_string_id_rejected_at_construction(self) -> None:
         # Node ids must be non-empty per Pydantic validation, so this
@@ -69,7 +69,7 @@ class TestNeighborhood:
             edges=[edge("a", "b")],
             terminal_ids={"b"},
         )
-        sub = neighborhood(g, "a", h=0)
+        sub = NeighborhoodExtractor(hops=0).extract(g, "a")
         assert set(sub.nodes.keys()) == {"a"}
         assert sub.edges == []
 
@@ -84,7 +84,7 @@ class TestNeighborhood:
             edges=[edge("a", "b"), edge("b", "c")],
             terminal_ids={"c"},
         )
-        sub = neighborhood(g, "a", h=1)
+        sub = NeighborhoodExtractor(hops=1).extract(g, "a")
         assert set(sub.nodes.keys()) == {"a", "b"}
         assert [e.src for e in sub.edges] == ["a"]
 
@@ -104,7 +104,7 @@ class TestNeighborhood:
             ],
             terminal_ids={"d"},
         )
-        sub = neighborhood(g, "a", h=2)
+        sub = NeighborhoodExtractor(hops=2).extract(g, "a")
         assert set(sub.nodes.keys()) == {"a", "b", "c"}
 
     def test_bfs_does_not_revisit(self) -> None:
@@ -114,7 +114,7 @@ class TestNeighborhood:
             edges=[edge("a", "b"), edge("a", "c"), edge("b", "c")],
             terminal_ids={"c"},
         )
-        sub = neighborhood(g, "a", h=2)
+        sub = NeighborhoodExtractor(hops=2).extract(g, "a")
         assert set(sub.nodes.keys()) == {"a", "b", "c"}
 
     def test_unknown_node_falls_back_to_full_graph(self) -> None:
@@ -124,25 +124,24 @@ class TestNeighborhood:
             edges=[edge("a", "b")],
             terminal_ids={"b"},
         )
-        sub = neighborhood(g, "missing", h=2)
+        sub = NeighborhoodExtractor(hops=2).extract(g, "missing")
         assert set(sub.nodes.keys()) == {"a", "b"}
         assert sub.id == "g::full_fallback"
         assert sub.metadata["fallback"] == "full_graph"
 
     def test_negative_h_rejected(self) -> None:
-        g = ProceduralGraph(id="g", nodes={"a": Node(id="a")}, terminal_ids={"a"})
-        with pytest.raises(ValueError, match="h must be non-negative"):
-            neighborhood(g, "a", h=-1)
+        with pytest.raises(ValueError, match="hops must be non-negative"):
+            NeighborhoodExtractor(hops=-1)
 
     def test_returns_typed_procedural_graph(self) -> None:
         g = ProceduralGraph(id="g", nodes={"a": Node(id="a")}, terminal_ids={"a"})
-        sub = neighborhood(g, "a", h=0)
+        sub = NeighborhoodExtractor(hops=0).extract(g, "a")
         assert isinstance(sub, ProceduralGraph)
         assert sub.schema_version == 1
 
     def test_metadata_preserves_parent(self) -> None:
         g = ProceduralGraph(id="parent", nodes={"a": Node(id="a")}, terminal_ids={"a"})
-        sub = neighborhood(g, "a", h=0)
+        sub = NeighborhoodExtractor(hops=0).extract(g, "a")
         assert sub.metadata["parent_graph"] == "parent"
         assert sub.metadata["root_node"] == "a"
         assert sub.metadata["hops"] == 0
@@ -154,7 +153,7 @@ class TestNeighborhood:
             edges=[edge("a", "b")],
             terminal_ids={"a", "b"},
         )
-        sub = neighborhood(g, "b", h=0)
+        sub = NeighborhoodExtractor(hops=0).extract(g, "b")
         # Only "b" is in the neighborhood; "a" should not appear in sub.terminal_ids
         assert sub.terminal_ids == {"b"}
 
@@ -718,7 +717,7 @@ class TestProperties:
     def test_neighborhood_root_in_subgraph(self, g: ProceduralGraph, root: str) -> None:
         if root not in g.nodes:
             return
-        sub = neighborhood(g, root, h=3)
+        sub = NeighborhoodExtractor(hops=3).extract(g, root)
         assert root in sub.nodes
 
     @given(small_directed_graph())
@@ -734,7 +733,7 @@ class TestProperties:
         self, g: ProceduralGraph, root_index: int
     ) -> None:
         root = f"n{root_index}"
-        subgraph = neighborhood(g, root, h=0)
+        subgraph = NeighborhoodExtractor(hops=0).extract(g, root)
         assert set(subgraph.nodes) == {root}
         assert subgraph.edges == []
         assert subgraph.terminal_ids <= {root}

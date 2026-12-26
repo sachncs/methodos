@@ -11,7 +11,9 @@ import methodos
 PUBLIC_MODULES = (
     "methodos.adapter",
     "methodos.evolution",
-    "methodos.domain.graph",
+    "methodos.domain.analysis",
+    "methodos.domain.edits",
+    "methodos.domain.locality",
     "methodos.guidance",
     "methodos.jobs",
     "methodos.llm",
