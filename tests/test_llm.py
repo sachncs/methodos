@@ -20,6 +20,7 @@ from methodos.llm import (
     CircuitBreaker,
     CircuitOpenError,
     FailoverLLMClient,
+    InMemoryTokenBudget,
     LiteLLMClient,
     LLMClient,
     LLMError,
@@ -27,7 +28,6 @@ from methodos.llm import (
     ScopedTokenBudget,
     SQLiteCircuitBreaker,
     SQLiteTokenBudget,
-    TokenBudget,
     TokenPricing,
 )
 
@@ -41,8 +41,8 @@ class SimpleSchema(BaseModel):
 
 def test_token_budget_validates_and_accounts() -> None:
     with pytest.raises(ValueError, match="max_total_tokens"):
-        TokenBudget(max_total_tokens=0, max_input_tokens=10)
-    budget = TokenBudget(max_total_tokens=20, max_input_tokens=10)
+        InMemoryTokenBudget(max_total_tokens=0, max_input_tokens=10)
+    budget = InMemoryTokenBudget(max_total_tokens=20, max_input_tokens=10)
     assert budget.reserve(system="1234", user="1234", output_tokens=5) == 2
     assert budget.consumed_tokens == 7
     with pytest.raises(BudgetExceededError, match="cumulative"):
@@ -50,7 +50,7 @@ def test_token_budget_validates_and_accounts() -> None:
 
 
 def test_token_budget_rejects_large_input() -> None:
-    budget = TokenBudget(max_total_tokens=100, max_input_tokens=2)
+    budget = InMemoryTokenBudget(max_total_tokens=100, max_input_tokens=2)
     with pytest.raises(BudgetExceededError, match="input"):
         budget.reserve(system="123456789", user="u", output_tokens=1)
 
@@ -62,7 +62,7 @@ def test_token_budget_enforces_pricing_ceiling() -> None:
         output_cost_per_1k_usd=1.0,
     )
     assert pricing.estimate(input_tokens=2, output_tokens=5) == pytest.approx(0.006)
-    budget = TokenBudget(max_total_tokens=100, max_input_tokens=100, pricing=pricing)
+    budget = InMemoryTokenBudget(max_total_tokens=100, max_input_tokens=100, pricing=pricing)
     with pytest.raises(BudgetExceededError, match="cost"):
         budget.reserve(system="1234", user="1234", output_tokens=5)
 
@@ -204,10 +204,10 @@ def test_sqlite_token_budget_supports_async_reservation(tmp_path: Path) -> None:
 
 
 def test_scoped_token_budget_isolates_graph_scopes() -> None:
-    created: dict[str, TokenBudget] = {}
+    created: dict[str, InMemoryTokenBudget] = {}
 
-    def factory(scope: str) -> TokenBudget:
-        created[scope] = TokenBudget(max_total_tokens=10, max_input_tokens=10)
+    def factory(scope: str) -> InMemoryTokenBudget:
+        created[scope] = InMemoryTokenBudget(max_total_tokens=10, max_input_tokens=10)
         return created[scope]
 
     budget = ScopedTokenBudget(factory)
@@ -263,6 +263,10 @@ async def test_scoped_budget_and_llm_client_close_owned_resources() -> None:
             del system, user, output_tokens
             return 1
 
+        def budget_for(self, scope: str | None) -> ClosableBudget:
+            del scope
+            return self
+
         async def close(self) -> None:
             self.closed = True
 
@@ -272,14 +276,14 @@ async def test_scoped_budget_and_llm_client_close_owned_resources() -> None:
     client = LiteLLMClient(model="test-model", budget=scoped)
     await client.close()
     assert owned.closed
-    assert not scoped._budgets
+    assert not scoped.budgets
 
 
 async def test_litellm_client_requires_scope_for_scoped_budget() -> None:
     client = LiteLLMClient(
         model="test-model",
         budget=ScopedTokenBudget(
-            lambda _scope: TokenBudget(max_total_tokens=10, max_input_tokens=10)
+            lambda _scope: InMemoryTokenBudget(max_total_tokens=10, max_input_tokens=10)
         ),
     )
     with pytest.raises(BudgetExceededError, match="explicit budget_scope"):
@@ -623,7 +627,9 @@ async def test_litellm_complete_uses_async_token_budget(
 async def test_litellm_complete_uses_scoped_token_budget(
     patched_litellm: dict[str, Any],
 ) -> None:
-    budget = ScopedTokenBudget(lambda _scope: TokenBudget(max_total_tokens=10, max_input_tokens=10))
+    budget = ScopedTokenBudget(
+        lambda _scope: InMemoryTokenBudget(max_total_tokens=10, max_input_tokens=10)
+    )
     client = LiteLLMClient(model="gpt-4o-mini", max_output_tokens=5, budget=budget)
     assert await client.complete(system="s", user="u", budget_scope="tenant-a:graph-a") == "ok"
 
@@ -631,7 +637,7 @@ async def test_litellm_complete_uses_scoped_token_budget(
 async def test_litellm_complete_enforces_shared_budget(
     patched_litellm: dict[str, Any],
 ) -> None:
-    budget = TokenBudget(max_total_tokens=10, max_input_tokens=10)
+    budget = InMemoryTokenBudget(max_total_tokens=10, max_input_tokens=10)
     client = LiteLLMClient(model="gpt-4o-mini", max_output_tokens=5, budget=budget)
     await client.complete(system="s", user="u")
     with pytest.raises(BudgetExceededError, match="cumulative"):

@@ -19,10 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -31,6 +29,16 @@ from opentelemetry import trace
 from prometheus_client import Counter
 from pydantic import BaseModel
 
+from methodos.llm.budget import (
+    InMemoryTokenBudget,
+    PostgresTokenBudget,
+    ScopedTokenBudget,
+    SQLiteTokenBudget,
+    TokenBudget,
+    TokenLimits,
+    TokenPricing,
+)
+from methodos.llm.errors import BudgetExceededError, CircuitOpenError, LLMError
 from methodos.llm.retry import RetryPolicy
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
@@ -58,365 +66,6 @@ class LLMClient(Protocol):
     ) -> str:
         """Return the assistant text for `system` + `user`."""
         ...
-
-
-class LLMError(RuntimeError):
-    """Raised when an LLM backend fails after exhausting retries."""
-
-
-class CircuitOpenError(LLMError):
-    """Raised while a provider circuit is open and calls are being shed."""
-
-
-class BudgetExceededError(LLMError):
-    """Raised before a request would exceed its configured token budget."""
-
-
-@runtime_checkable
-class AsyncTokenBudget(Protocol):
-    """Async reservation capability for durable budget implementations."""
-
-    async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Atomically reserve tokens and return estimated input tokens."""
-        ...
-
-
-@runtime_checkable
-class ScopedAsyncTokenBudget(Protocol):
-    """Async budget capability that requires an explicit request scope."""
-
-    async def reserve_scoped_async(
-        self, *, scope: str, system: str, user: str, output_tokens: int
-    ) -> int:
-        """Atomically reserve tokens for `scope`."""
-        ...
-
-
-@dataclass(frozen=True, slots=True)
-class TokenPricing:
-    """Provider pricing and a cumulative estimated-cost ceiling in USD."""
-
-    max_total_cost_usd: float
-    input_cost_per_1k_usd: float
-    output_cost_per_1k_usd: float
-
-    def __post_init__(self) -> None:
-        """Validate non-negative prices and a positive cumulative ceiling."""
-        if self.max_total_cost_usd <= 0:
-            raise ValueError("max_total_cost_usd must be positive")
-        if self.input_cost_per_1k_usd < 0 or self.output_cost_per_1k_usd < 0:
-            raise ValueError("token prices must be non-negative")
-
-    def estimate(self, *, input_tokens: int, output_tokens: int) -> float:
-        """Estimate one request's cost from its token counts."""
-        return (input_tokens * self.input_cost_per_1k_usd / 1000) + (
-            output_tokens * self.output_cost_per_1k_usd / 1000
-        )
-
-
-class TokenBudget:
-    """Shared, in-process token budget that can be injected per tenant.
-
-    The budget uses a conservative four-characters-per-token estimate before
-    dispatch. A caller can share one instance across clients and requests;
-    successful or failed reservations both count because the provider may
-    charge for failed attempts.
-    """
-
-    def __init__(
-        self,
-        *,
-        max_total_tokens: int,
-        max_input_tokens: int,
-        pricing: TokenPricing | None = None,
-    ) -> None:
-        """Initialize positive cumulative and per-request input limits."""
-        if max_total_tokens <= 0:
-            raise ValueError("max_total_tokens must be positive")
-        if max_input_tokens <= 0:
-            raise ValueError("max_input_tokens must be positive")
-        self.max_total_tokens = max_total_tokens
-        self.max_input_tokens = max_input_tokens
-        self.consumed_tokens = 0
-        self.pricing = pricing
-        self.consumed_cost_usd = 0.0
-
-    @staticmethod
-    def estimate_tokens(text: str) -> int:
-        """Estimate tokens conservatively from UTF-8-independent text length."""
-        return max(1, math.ceil(len(text) / 4))
-
-    def reserve(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Reserve one request and return its estimated input-token count."""
-        input_tokens = self.estimate_tokens(system) + self.estimate_tokens(user)
-        if input_tokens > self.max_input_tokens:
-            raise BudgetExceededError(
-                f"LLM input budget exceeded: {input_tokens} > {self.max_input_tokens}"
-            )
-        if output_tokens <= 0:
-            raise ValueError("output_tokens must be positive")
-        requested = input_tokens + output_tokens
-        if self.consumed_tokens + requested > self.max_total_tokens:
-            raise BudgetExceededError(
-                "LLM cumulative token budget exceeded: "
-                f"{self.consumed_tokens + requested} > {self.max_total_tokens}"
-            )
-        request_cost = (
-            self.pricing.estimate(input_tokens=input_tokens, output_tokens=output_tokens)
-            if self.pricing is not None
-            else 0.0
-        )
-        if (
-            self.pricing is not None
-            and self.consumed_cost_usd + request_cost > self.pricing.max_total_cost_usd
-        ):
-            raise BudgetExceededError(
-                "LLM cumulative cost budget exceeded: "
-                f"{self.consumed_cost_usd + request_cost:.8f} > "
-                f"{self.pricing.max_total_cost_usd:.8f} USD"
-            )
-        self.consumed_tokens += requested
-        self.consumed_cost_usd += request_cost
-        return input_tokens
-
-
-class ScopedTokenBudget:
-    """Route token reservations to one budget per validated scope.
-
-    The factory can return an in-process :class:`TokenBudget` or a durable
-    implementation such as :class:`SQLiteTokenBudget`. The latter makes the
-    scope shared across workers when the factory derives all budgets from the
-    same database. Scope is deliberately explicit so graph-level quotas cannot
-    accidentally fall back to a tenant-wide bucket.
-    """
-
-    def __init__(
-        self,
-        budget_factory: Callable[[str], TokenBudget | AsyncTokenBudget],
-    ) -> None:
-        """Initialize a lazy scoped budget factory."""
-        self._budget_factory = budget_factory
-        self._budgets: dict[str, TokenBudget | AsyncTokenBudget] = {}
-
-    def _budget_for(self, scope: str) -> TokenBudget | AsyncTokenBudget:
-        """Return the stable budget instance for a non-empty scope."""
-        if not scope or not scope.strip():
-            raise ValueError("scope must not be empty")
-        if scope not in self._budgets:
-            self._budgets[scope] = self._budget_factory(scope)
-        return self._budgets[scope]
-
-    async def reserve_scoped_async(
-        self, *, scope: str, system: str, user: str, output_tokens: int
-    ) -> int:
-        """Reserve from the budget selected by `scope`."""
-        budget = self._budget_for(scope)
-        if isinstance(budget, AsyncTokenBudget):
-            return await budget.reserve_async(
-                system=system,
-                user=user,
-                output_tokens=output_tokens,
-            )
-        return budget.reserve(system=system, user=user, output_tokens=output_tokens)
-
-    async def close(self) -> None:
-        """Close any scoped budget stores that own async resources."""
-        for budget in self._budgets.values():
-            close = getattr(budget, "close", None)
-            if close is not None:
-                await close()
-        self._budgets.clear()
-
-
-class SQLiteTokenBudget(TokenBudget):
-    """SQLite-backed cumulative token budget shared across local workers.
-
-    The reservation is committed in an ``IMMEDIATE`` SQLite transaction, so
-    separate processes cannot reserve the same remaining budget concurrently.
-    The class keeps the same synchronous ``reserve`` contract as
-    :class:`TokenBudget` and can be injected into ``LiteLLMClient``.
-    """
-
-    def __init__(
-        self,
-        *,
-        database_path: Path,
-        key: str,
-        max_total_tokens: int,
-        max_input_tokens: int,
-        pricing: TokenPricing | None = None,
-    ) -> None:
-        """Initialize a durable budget identified by `key`."""
-        super().__init__(
-            max_total_tokens=max_total_tokens,
-            max_input_tokens=max_input_tokens,
-            pricing=pricing,
-        )
-        if not key:
-            raise ValueError("key must not be empty")
-        self.database_path = Path(database_path)
-        self.database = SqliteDatabase(self.database_path)
-        self.key = key
-        self.ensure_schema()
-
-    def ensure_schema(self) -> None:
-        """Create the durable budget table if needed."""
-        self.database.apply_schema(
-            (
-                "CREATE TABLE IF NOT EXISTS token_budgets ("
-                "key TEXT PRIMARY KEY, consumed_tokens INTEGER NOT NULL, "
-                "consumed_cost_usd REAL NOT NULL DEFAULT 0)",
-            ),
-            added_columns={"token_budgets": {"consumed_cost_usd": "REAL NOT NULL DEFAULT 0"}},
-        )
-
-    def reserve(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Atomically reserve tokens or raise `BudgetExceededError`."""
-        input_tokens = self.estimate_tokens(system) + self.estimate_tokens(user)
-        if input_tokens > self.max_input_tokens:
-            raise BudgetExceededError(
-                f"LLM input budget exceeded: {input_tokens} > {self.max_input_tokens}"
-            )
-        if output_tokens <= 0:
-            raise ValueError("output_tokens must be positive")
-        requested = input_tokens + output_tokens
-        with self.database.connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = connection.execute(
-                    "SELECT consumed_tokens, consumed_cost_usd FROM token_budgets WHERE key = ?",
-                    (self.key,),
-                ).fetchone()
-                consumed = 0 if row is None else int(row[0])
-                consumed_cost = 0.0 if row is None else float(row[1])
-                total = consumed + requested
-                if total > self.max_total_tokens:
-                    raise BudgetExceededError(
-                        f"LLM cumulative token budget exceeded: {total} > {self.max_total_tokens}"
-                    )
-                request_cost = (
-                    self.pricing.estimate(input_tokens=input_tokens, output_tokens=output_tokens)
-                    if self.pricing is not None
-                    else 0.0
-                )
-                total_cost = consumed_cost + request_cost
-                if self.pricing is not None and total_cost > self.pricing.max_total_cost_usd:
-                    raise BudgetExceededError(
-                        f"LLM cumulative cost budget exceeded: {total_cost:.8f} > "
-                        f"{self.pricing.max_total_cost_usd:.8f} USD"
-                    )
-                connection.execute(
-                    "INSERT INTO token_budgets (key, consumed_tokens, consumed_cost_usd) "
-                    "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
-                    "consumed_tokens = excluded.consumed_tokens, "
-                    "consumed_cost_usd = excluded.consumed_cost_usd",
-                    (self.key, total, total_cost),
-                )
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
-        self.consumed_tokens = total
-        self.consumed_cost_usd = total_cost
-        return input_tokens
-
-    async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Reserve without blocking the event loop on SQLite I/O."""
-        return await asyncio.to_thread(
-            self.reserve,
-            system=system,
-            user=user,
-            output_tokens=output_tokens,
-        )
-
-
-class PostgresTokenBudget:
-    """Postgres-backed token budget for horizontally scaled workers."""
-
-    def __init__(
-        self,
-        *,
-        dsn: str,
-        key: str,
-        max_total_tokens: int,
-        max_input_tokens: int,
-        pricing: TokenPricing | None = None,
-        min_size: int = 1,
-        max_size: int = 10,
-    ) -> None:
-        """Configure a lazy pooled budget store."""
-        if not key:
-            raise ValueError("key must not be empty")
-        if max_total_tokens <= 0:
-            raise ValueError("max_total_tokens must be positive")
-        if max_input_tokens <= 0:
-            raise ValueError("max_input_tokens must be positive")
-        self.postgres = PostgresPool(
-            dsn=dsn,
-            min_size=min_size,
-            max_size=max_size,
-            statements=(
-                "CREATE TABLE IF NOT EXISTS methodos_token_budgets ("
-                "key TEXT PRIMARY KEY, consumed_tokens BIGINT NOT NULL, "
-                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0)",
-                "ALTER TABLE methodos_token_budgets ADD COLUMN IF NOT EXISTS "
-                "consumed_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0",
-            ),
-        )
-        self.key = key
-        self.max_total_tokens = max_total_tokens
-        self.max_input_tokens = max_input_tokens
-        self.consumed_tokens = 0
-        self.pricing = pricing
-        self.consumed_cost_usd = 0.0
-
-    async def close(self) -> None:
-        """Close the optional connection pool."""
-        await self.postgres.close()
-
-    async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Atomically reserve a Postgres-backed token budget."""
-        input_tokens = TokenBudget.estimate_tokens(system) + TokenBudget.estimate_tokens(user)
-        if input_tokens > self.max_input_tokens:
-            raise BudgetExceededError(
-                f"LLM input budget exceeded: {input_tokens} > {self.max_input_tokens}"
-            )
-        if output_tokens <= 0:
-            raise ValueError("output_tokens must be positive")
-        requested = input_tokens + output_tokens
-        request_cost = (
-            self.pricing.estimate(input_tokens=input_tokens, output_tokens=output_tokens)
-            if self.pricing is not None
-            else 0.0
-        )
-        max_cost = self.pricing.max_total_cost_usd if self.pricing is not None else float("inf")
-        if requested > self.max_total_tokens or request_cost > max_cost:
-            raise BudgetExceededError(
-                "LLM cumulative token budget exceeded for Postgres-backed budget"
-            )
-        pool = await self.postgres.open()
-        async with pool.acquire() as connection:
-            row = await connection.fetchrow(
-                "INSERT INTO methodos_token_budgets (key, consumed_tokens, consumed_cost_usd) "
-                "VALUES ($1, $2, $4) ON CONFLICT (key) DO UPDATE SET "
-                "consumed_tokens = methodos_token_budgets.consumed_tokens + $2, "
-                "consumed_cost_usd = methodos_token_budgets.consumed_cost_usd + $4 "
-                "WHERE methodos_token_budgets.consumed_tokens + $2 <= $3 "
-                "AND methodos_token_budgets.consumed_cost_usd + $4 <= $5 "
-                "RETURNING consumed_tokens",
-                self.key,
-                requested,
-                self.max_total_tokens,
-                request_cost,
-                self.pricing.max_total_cost_usd if self.pricing is not None else float("inf"),
-            )
-        if row is None:
-            raise BudgetExceededError(
-                "LLM cumulative token budget exceeded for Postgres-backed budget"
-            )
-        self.consumed_tokens = int(row["consumed_tokens"])
-        self.consumed_cost_usd += request_cost
-        return input_tokens
 
 
 class CircuitBreaker:
@@ -741,7 +390,7 @@ class LiteLLMClient:
         max_retry_backoff_seconds: float = 8.0,
         max_output_tokens: int = 2048,
         circuit_breaker: CircuitBreaker | AsyncCircuitBreaker | None = None,
-        budget: TokenBudget | AsyncTokenBudget | ScopedAsyncTokenBudget | None = None,
+        budget: TokenBudget | None = None,
     ) -> None:
         """Initialize the LiteLLM-backed client.
 
@@ -784,9 +433,7 @@ class LiteLLMClient:
     async def close(self) -> None:
         """Close an injected budget store when it owns async resources."""
         if self.budget is not None:
-            close = getattr(self.budget, "close", None)
-            if close is not None:
-                await close()
+            await self.budget.close()
 
     async def _complete_with_retries(self, kwargs: dict[str, Any]) -> str:
         """Execute provider attempts within the caller's total timeout."""
@@ -883,29 +530,11 @@ class LiteLLMClient:
         """
         if self.budget is not None:
             try:
-                if isinstance(self.budget, ScopedAsyncTokenBudget):
-                    if budget_scope is None:
-                        raise BudgetExceededError(
-                            "scoped LLM budget requires an explicit budget_scope"
-                        )
-                    await self.budget.reserve_scoped_async(
-                        scope=budget_scope,
-                        system=system,
-                        user=user,
-                        output_tokens=self.max_output_tokens,
-                    )
-                elif isinstance(self.budget, AsyncTokenBudget):
-                    await self.budget.reserve_async(
-                        system=system,
-                        user=user,
-                        output_tokens=self.max_output_tokens,
-                    )
-                else:
-                    self.budget.reserve(
-                        system=system,
-                        user=user,
-                        output_tokens=self.max_output_tokens,
-                    )
+                await self.budget.budget_for(budget_scope).reserve_async(
+                    system=system,
+                    user=user,
+                    output_tokens=self.max_output_tokens,
+                )
             except BudgetExceededError:
                 LLM_ATTEMPTS.labels(self.model, "budget_rejected").inc()
                 raise
@@ -999,11 +628,11 @@ class FailoverLLMClient:
 __all__ = [
     "LLM_ATTEMPTS",
     "AsyncCircuitBreaker",
-    "AsyncTokenBudget",
     "BudgetExceededError",
     "CircuitBreaker",
     "CircuitOpenError",
     "FailoverLLMClient",
+    "InMemoryTokenBudget",
     "LLMClient",
     "LLMError",
     "LiteLLMClient",
@@ -1012,8 +641,8 @@ __all__ = [
     "RetryPolicy",
     "SQLiteCircuitBreaker",
     "SQLiteTokenBudget",
-    "ScopedAsyncTokenBudget",
     "ScopedTokenBudget",
     "TokenBudget",
+    "TokenLimits",
     "TokenPricing",
 ]
