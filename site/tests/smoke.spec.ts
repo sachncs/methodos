@@ -19,7 +19,7 @@ test("landmarks and primary links are present", async ({ page }) => {
   await expect(page.getByRole("banner")).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("contentinfo")).toBeVisible();
-  await expect(page.locator("header nav a", { hasText: "Docs" })).toHaveAttribute("href", "/methodos/docs/");
+  await expect(page.locator(".desktop-nav a", { hasText: "Docs" })).toHaveAttribute("href", "/methodos/docs/");
   await expect(page.locator("#start")).toHaveCount(1);
   await expect(page.locator('a[href*="/methodosdocs/"]')).toHaveCount(0);
 });

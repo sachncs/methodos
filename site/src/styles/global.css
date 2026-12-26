@@ -209,3 +209,7 @@ pre code {
   font-style: var(--shiki-light-font-style);
   font-weight: var(--shiki-light-font-weight);
 }
+
+main:focus {
+  outline: none;
+}
