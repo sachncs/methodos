@@ -181,7 +181,8 @@ class LiteLLMClient:
         self.budget = budget
 
     async def close(self) -> None:
-        """Close the injected budget store and any resources it owns."""
+        """Close the circuit breaker and budget store and the resources they own."""
+        await self.circuit_breaker.close()
         if self.budget is not None:
             await self.budget.close()
 

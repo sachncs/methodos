@@ -51,6 +51,10 @@ class CircuitBreaker(Protocol):
         """Record a provider failure and possibly open the circuit."""
         ...
 
+    async def close(self) -> None:
+        """Release any resources the breaker owns, such as a connection pool."""
+        ...
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BreakerState:
@@ -213,6 +217,9 @@ class InMemoryCircuitBreaker:
         self.opened_at = state.opened_at
         self.probe_until = state.probe_until
 
+    async def close(self) -> None:
+        """Release nothing; the breaker owns no resources."""
+
     async def allow_request_async(self) -> bool:
         """Allow a normal request or one half-open probe.
 
@@ -287,6 +294,9 @@ class SQLiteCircuitBreaker:
                 "opened_at REAL, probe_until REAL)",
             )
         )
+
+    async def close(self) -> None:
+        """Release nothing; every transaction opens its own connection."""
 
     async def allow_request_async(self) -> bool:
         """Atomically allow one request or half-open recovery probe.

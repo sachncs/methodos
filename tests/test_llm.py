@@ -178,6 +178,7 @@ class RecordingBreaker:
     def __init__(self) -> None:
         self.successes = 0
         self.failures = 0
+        self.closed = False
 
     async def allow_request_async(self) -> bool:
         return True
@@ -187,6 +188,9 @@ class RecordingBreaker:
 
     async def record_failure_async(self) -> None:
         self.failures += 1
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 class ClosableBudget:
@@ -458,10 +462,17 @@ class TestScopedTokenBudget:
         owned = ClosableBudget()
         scoped = ScopedTokenBudget(SharedBudgetFactory(owned))
         await scoped.budget_for("tenant:graph").reserve_async(system="s", user="u", output_tokens=1)
-        client = LiteLLMClient(model="test-model", budget=scoped)
+        breaker = RecordingBreaker()
+        client = LiteLLMClient(model="test-model", budget=scoped, circuit_breaker=breaker)
         await client.close()
         assert owned.closed
+        assert breaker.closed
         assert not scoped.budgets
+
+    async def test_breakers_without_resources_close_cleanly(self, tmp_path: Path) -> None:
+        await InMemoryCircuitBreaker().close()
+        await SQLiteCircuitBreaker(database_path=tmp_path / "circuit.db", key="k").close()
+        await LiteLLMClient(model="test-model").close()
 
 
 class TestRetryPolicy:
