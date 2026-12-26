@@ -12,16 +12,8 @@ from pydantic import BaseModel
 
 import methodos.evolution as ev_mod
 from methodos.adapter import Solver
-from methodos.domain.schema import (
-    Attribute,
-    Edge,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteNode,
-    Node,
-    ProceduralGraph,
-    Relation,
-)
+from methodos.domain.edits import EditAddEdge, EditAddNode, EditDeleteNode
+from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.evolution import (
     REFINER_SYSTEM_PROMPT,
     TERMINATE_FAILURE,

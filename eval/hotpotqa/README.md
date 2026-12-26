@@ -36,9 +36,11 @@ retrieval client before evaluating on production:
 ```python
 from eval.hotpotqa.run import run_eval
 
+
 async def real_search(query: str) -> str:
     # call your ColBERT / Elasticsearch / etc.
     return "..."
+
 
 # Run with the custom search by calling _run_one directly or by
 # monkey-patching echo_search in your own entrypoint.

@@ -7,8 +7,6 @@ one validation finding.
 Engineering notes:
 - Pure functions: no I/O, no global state, deterministic.
 - BFS for reachability; DFS coloring for cycle detection.
-- `apply_edits` dispatches per `Edit.kind`; raises `ValueError` on malformed
-  edits with descriptive messages.
 - `neighborhood` falls back to a deep copy of the full graph when the root
   node is missing, matching paper §3.2.
 """
@@ -17,19 +15,9 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 
-from methodos.domain.schema import (
-    Edge,
-    Edit,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteEdge,
-    EditDeleteNode,
-    EditUpdateAttr,
-    Node,
-    ProceduralGraph,
-)
+from methodos.domain.schema import Edge, Node, ProceduralGraph
 
 logger = logging.getLogger(__name__)
 
@@ -235,110 +223,6 @@ def has_path_to(graph: ProceduralGraph, src: str, targets: Iterable[str]) -> boo
     return False
 
 
-def apply_edits(graph: ProceduralGraph, edits: Sequence[Edit]) -> ProceduralGraph:
-    """Apply a sequence of edits to a copy of `graph`; return the new graph.
-
-    Edits are applied in order. The original `graph` is not mutated.
-    Returns a deep copy of the original if `edits` is empty.
-    Attribute updates are implemented as in-place replacement (delete + add
-    semantics) per paper §3.3.
-
-    Raises:
-        ValueError: if any edit is malformed (e.g. duplicate node, dangling
-            edge endpoint, missing target for delete)
-    """
-    if not edits:
-        return graph.model_copy(deep=True)
-
-    result = graph.model_copy(deep=True)
-    for edit in edits:
-        result = apply_single(result, edit)
-    return result
-
-
-def apply_single(graph: ProceduralGraph, edit: Edit) -> ProceduralGraph:
-    """Apply one edit to a copy of `graph`; raise `ValueError` on malformed input.
-
-    Public helper used by `apply_edits`; exposed for advanced callers that
-    want fine-grained per-edit error reporting.
-    """
-    if isinstance(edit, EditAddNode):
-        if edit.node.id in graph.nodes:
-            raise ValueError(f"node {edit.node.id!r} already exists")
-        new_nodes = dict(graph.nodes)
-        new_nodes[edit.node.id] = edit.node
-        return graph.model_copy(update={"nodes": new_nodes})
-
-    if isinstance(edit, EditDeleteNode):
-        if edit.node_id not in graph.nodes:
-            raise ValueError(f"cannot delete unknown node {edit.node_id!r}")
-        new_nodes = {k: v for k, v in graph.nodes.items() if k != edit.node_id}
-        new_edges = [
-            edge for edge in graph.edges if edge.src != edit.node_id and edge.dst != edit.node_id
-        ]
-        new_terminals = graph.terminal_ids - {edit.node_id}
-        return graph.model_copy(
-            update={
-                "nodes": new_nodes,
-                "edges": new_edges,
-                "terminal_ids": new_terminals,
-            }
-        )
-
-    if isinstance(edit, EditAddEdge):
-        edge = edit.edge
-        if edge.src not in graph.nodes or edge.dst not in graph.nodes:
-            raise ValueError(
-                f"edge endpoints must reference existing nodes: "
-                f"{edge.src!r} or {edge.dst!r} unknown"
-            )
-        if edge in graph.edges:
-            raise ValueError(f"edge {edge.src}->{edge.dst} already exists")
-        return graph.model_copy(update={"edges": [*graph.edges, edge]})
-
-    if isinstance(edit, EditDeleteEdge):
-        remaining = [
-            edge
-            for edge in graph.edges
-            if not (
-                edge.src == edit.src and edge.dst == edit.dst and edge.relation == edit.relation
-            )
-        ]
-        if len(remaining) == len(graph.edges):
-            raise ValueError(
-                f"no matching edge to delete: {edit.src}->{edit.dst} ({edit.relation.value})"
-            )
-        return graph.model_copy(update={"edges": remaining})
-
-    if isinstance(edit, EditUpdateAttr):
-        replaced = False
-        updated_edges: list[Edge] = []
-        for existing in graph.edges:
-            if (
-                existing.src == edit.src
-                and existing.dst == edit.dst
-                and existing.relation == edit.relation
-            ):
-                updated_edges.append(
-                    Edge(
-                        src=existing.src,
-                        dst=existing.dst,
-                        relation=existing.relation,
-                        attribute=edit.attribute,
-                    )
-                )
-                replaced = True
-            else:
-                updated_edges.append(existing)
-        if not replaced:
-            raise ValueError(
-                f"no matching edge to update: {edit.src}->{edit.dst} ({edit.relation.value})"
-            )
-        return graph.model_copy(update={"edges": updated_edges})
-
-    raise ValueError(f"unknown edit type: {type(edit).__name__}")
-
-
 def adjacency(graph: ProceduralGraph) -> dict[str, list[str]]:
     """Build the directed adjacency map: `src -> [dst, ...]`."""
     result: dict[str, list[str]] = {nid: [] for nid in graph.nodes}
@@ -375,8 +259,6 @@ def has_cycle(graph: ProceduralGraph) -> bool:
 __all__ = [
     "StructuralIssue",
     "adjacency",
-    "apply_edits",
-    "apply_single",
     "has_cycle",
     "has_path_to",
     "has_reachable_terminal",

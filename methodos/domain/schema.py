@@ -11,14 +11,13 @@ Engineering notes:
   attribute reassignment re-runs validators.
 - Cross-field validation (terminal_ids ∈ node_ids, edge endpoints ∈
   node_ids) lives on `ProceduralGraph` via `model_validator`.
-- The Edit discriminated union has exactly five variants; adding a
-  sixth requires updating `graph.apply_edits` dispatch.
+- Edit operations live in `methodos.domain.edits`.
 """
 
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -130,66 +129,9 @@ class ProceduralGraph(BaseModel):
         return self
 
 
-class EditAddNode(BaseModel):
-    """Insert a new node. Fails if the id already exists."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["add_node"] = "add_node"
-    node: Node
-
-
-class EditDeleteNode(BaseModel):
-    """Remove a node and all incident edges."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["delete_node"] = "delete_node"
-    node_id: str = Field(min_length=1, max_length=128)
-
-
-class EditAddEdge(BaseModel):
-    """Insert a new edge. Fails if the exact triplet already exists."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["add_edge"] = "add_edge"
-    edge: Edge
-
-
-class EditDeleteEdge(BaseModel):
-    """Remove a matching (src, dst, relation) triplet."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["delete_edge"] = "delete_edge"
-    src: str = Field(min_length=1, max_length=128)
-    dst: str = Field(min_length=1, max_length=128)
-    relation: Relation
-
-
-class EditUpdateAttr(BaseModel):
-    """Replace the attribute on a matching (src, dst, relation) edge."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["update_attr"] = "update_attr"
-    src: str = Field(min_length=1, max_length=128)
-    dst: str = Field(min_length=1, max_length=128)
-    relation: Relation
-    attribute: Attribute
-
-
-Edit = Annotated[
-    EditAddNode | EditDeleteNode | EditAddEdge | EditDeleteEdge | EditUpdateAttr,
-    Field(discriminator="kind"),
-]
-
-
 __all__ = [
     "Attribute",
     "Edge",
-    "Edit",
-    "EditAddEdge",
-    "EditAddNode",
-    "EditDeleteEdge",
-    "EditDeleteNode",
-    "EditUpdateAttr",
     "Node",
     "ProceduralGraph",
     "Relation",

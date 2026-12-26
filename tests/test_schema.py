@@ -7,19 +7,15 @@ from typing import ClassVar
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from methodos.domain.schema import (
-    Attribute,
-    Edge,
+from methodos.domain.edits import (
     Edit,
     EditAddEdge,
     EditAddNode,
     EditDeleteEdge,
     EditDeleteNode,
     EditUpdateAttr,
-    Node,
-    ProceduralGraph,
-    Relation,
 )
+from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 
 
 class TestRelation:

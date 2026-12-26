@@ -5,19 +5,15 @@ from __future__ import annotations
 from importlib.metadata import version
 
 from methodos.adapter import AgentState, GuidanceCache, PGAdapter, Solver
-from methodos.domain.schema import (
-    Attribute,
-    Edge,
+from methodos.domain.edits import (
     Edit,
     EditAddEdge,
     EditAddNode,
     EditDeleteEdge,
     EditDeleteNode,
     EditUpdateAttr,
-    Node,
-    ProceduralGraph,
-    Relation,
 )
+from methodos.domain.schema import Attribute, Edge, Node, ProceduralGraph, Relation
 from methodos.llm import LiteLLMClient, LLMClient
 
 __version__ = version("methodos")

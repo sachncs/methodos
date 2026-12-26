@@ -30,17 +30,17 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from methodos.adapter import PGAdapter, Solver
-from methodos.domain.graph import apply_edits
-from methodos.domain.graph import validate as graph_validate
-from methodos.domain.schema import (
+from methodos.domain.edits import (
     Edit,
     EditAddEdge,
     EditAddNode,
     EditDeleteEdge,
     EditDeleteNode,
     EditUpdateAttr,
-    ProceduralGraph,
+    GraphEditor,
 )
+from methodos.domain.graph import validate as graph_validate
+from methodos.domain.schema import ProceduralGraph
 from methodos.domain.text import TokenTail
 from methodos.llm import LLMClient
 from methodos.storage import (
@@ -285,7 +285,7 @@ def validate_candidate(
 ) -> ProceduralGraph | None:
     """Apply edits to a copy; return the candidate if structurally valid."""
     try:
-        candidate = apply_edits(graph, list(edits))
+        candidate = GraphEditor.apply(graph, list(edits))
     except ValueError as exc:
         logger.info("structural rejection: %s", exc)
         return None

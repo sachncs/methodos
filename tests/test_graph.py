@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from methodos.domain.edits import (
+    EditAddEdge,
+    EditAddNode,
+    EditDeleteEdge,
+    EditDeleteNode,
+    EditUpdateAttr,
+    GraphEditor,
+)
 from methodos.domain.graph import (
     StructuralIssue,
     adjacency,
-    apply_edits,
-    apply_single,
     has_cycle,
     has_path_to,
     has_reachable_terminal,
@@ -25,21 +29,10 @@ from methodos.domain.graph import (
 from methodos.domain.schema import (
     Attribute,
     Edge,
-    Edit,
-    EditAddEdge,
-    EditAddNode,
-    EditDeleteEdge,
-    EditDeleteNode,
-    EditUpdateAttr,
     Node,
     ProceduralGraph,
     Relation,
 )
-
-
-def as_edit(obj: object) -> Edit:
-    """Cast an arbitrary object to an Edit (for testing dispatch fallback)."""
-    return cast(Edit, obj)
 
 
 def attr() -> Attribute:
@@ -340,8 +333,8 @@ class TestHasReachableTerminal:
         assert has_reachable_terminal(g, "missing") is False
 
 
-class TestApplyEdits:
-    """`apply_edits` dispatch across all five Edit variants."""
+class TestGraphEditor:
+    """`GraphEditor.apply` across all five Edit variants."""
 
     def base(self) -> ProceduralGraph:
         return ProceduralGraph(
@@ -353,25 +346,25 @@ class TestApplyEdits:
 
     def test_empty_returns_deep_copy(self) -> None:
         g = self.base()
-        new_g = apply_edits(g, [])
+        new_g = GraphEditor.apply(g, [])
         assert new_g == g
         assert new_g is not g
         assert new_g.nodes is not g.nodes
 
     def test_add_node(self) -> None:
         g = self.base()
-        new_g = apply_edits(g, [EditAddNode(node=Node(id="c", description="new"))])
+        new_g = GraphEditor.apply(g, [EditAddNode(node=Node(id="c", description="new"))])
         assert "c" in new_g.nodes
         assert g == self.base()  # original untouched
 
     def test_add_node_duplicate_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="already exists"):
-            apply_edits(g, [EditAddNode(node=Node(id="a"))])
+            GraphEditor.apply(g, [EditAddNode(node=Node(id="a"))])
 
     def test_delete_node_removes_incident_edges(self) -> None:
         g = self.base()
-        new_g = apply_edits(g, [EditDeleteNode(node_id="a")])
+        new_g = GraphEditor.apply(g, [EditDeleteNode(node_id="a")])
         assert "a" not in new_g.nodes
         assert new_g.edges == []
         # b is still a terminal (it was declared as such); "a" is removed
@@ -381,31 +374,31 @@ class TestApplyEdits:
     def test_delete_node_unknown_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="cannot delete unknown"):
-            apply_edits(g, [EditDeleteNode(node_id="missing")])
+            GraphEditor.apply(g, [EditDeleteNode(node_id="missing")])
 
     def test_addedge(self) -> None:
         g = self.base()
-        new_g = apply_edits(g, [EditAddEdge(edge=edge("b", "a"))])
+        new_g = GraphEditor.apply(g, [EditAddEdge(edge=edge("b", "a"))])
         assert any(e.src == "b" and e.dst == "a" for e in new_g.edges)
 
     def test_add_edge_dangling_src_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="edge endpoints"):
-            apply_edits(g, [EditAddEdge(edge=edge("missing", "a"))])
+            GraphEditor.apply(g, [EditAddEdge(edge=edge("missing", "a"))])
 
     def test_add_edge_dangling_dst_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="edge endpoints"):
-            apply_edits(g, [EditAddEdge(edge=edge("a", "missing"))])
+            GraphEditor.apply(g, [EditAddEdge(edge=edge("a", "missing"))])
 
     def test_add_edge_duplicate_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="already exists"):
-            apply_edits(g, [EditAddEdge(edge=edge("a", "b"))])
+            GraphEditor.apply(g, [EditAddEdge(edge=edge("a", "b"))])
 
     def test_deleteedge(self) -> None:
         g = self.base()
-        new_g = apply_edits(
+        new_g = GraphEditor.apply(
             g,
             [
                 EditDeleteEdge(
@@ -420,7 +413,7 @@ class TestApplyEdits:
     def test_delete_edge_no_match_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="no matching edge to delete"):
-            apply_edits(
+            GraphEditor.apply(
                 g,
                 [
                     EditDeleteEdge(
@@ -434,7 +427,7 @@ class TestApplyEdits:
     def test_update_attr(self) -> None:
         g = self.base()
         new_attr = Attribute(condition="c2", guidance="g2", pitfalls="p2")
-        new_g = apply_edits(
+        new_g = GraphEditor.apply(
             g,
             [
                 EditUpdateAttr(
@@ -450,7 +443,7 @@ class TestApplyEdits:
     def test_update_attr_no_match_raises(self) -> None:
         g = self.base()
         with pytest.raises(ValueError, match="no matching edge to update"):
-            apply_edits(
+            GraphEditor.apply(
                 g,
                 [
                     EditUpdateAttr(
@@ -462,19 +455,9 @@ class TestApplyEdits:
                 ],
             )
 
-    def test_unknown_edit_type_raises(self) -> None:
-        """A non-Edit object passed in raises ValueError from the dispatch fallback."""
-        g = self.base()
-
-        class NotAnEdit:
-            kind = "add_node_with_cheese"
-
-        with pytest.raises(ValueError, match="unknown edit type"):
-            apply_edits(g, [as_edit(NotAnEdit())])
-
     def test_sequential_edits_applied_in_order(self) -> None:
         g = self.base()
-        new_g = apply_edits(
+        new_g = GraphEditor.apply(
             g,
             [
                 EditAddNode(node=Node(id="c")),
@@ -485,8 +468,8 @@ class TestApplyEdits:
         assert any(e.src == "c" for e in new_g.edges)
 
 
-class TestApplySingleEdit:
-    """`apply_single_edit` per-variant dispatch."""
+class TestEditApply:
+    """`Edit.apply` per-variant polymorphism."""
 
     def base(self) -> ProceduralGraph:
         return ProceduralGraph(
@@ -497,39 +480,26 @@ class TestApplySingleEdit:
         )
 
     def test_add_node(self) -> None:
-        new_g = apply_single(self.base(), EditAddNode(node=Node(id="c")))
+        new_g = EditAddNode(node=Node(id="c")).apply(self.base())
         assert "c" in new_g.nodes
 
     def test_delete_node(self) -> None:
-        new_g = apply_single(self.base(), EditDeleteNode(node_id="a"))
+        new_g = EditDeleteNode(node_id="a").apply(self.base())
         assert "a" not in new_g.nodes
 
     def test_addedge(self) -> None:
-        new_g = apply_single(self.base(), EditAddEdge(edge=edge("b", "a")))
+        new_g = EditAddEdge(edge=edge("b", "a")).apply(self.base())
         assert any(e.src == "b" for e in new_g.edges)
 
     def test_deleteedge(self) -> None:
-        new_g = apply_single(
-            self.base(),
-            EditDeleteEdge(
-                src="a",
-                dst="b",
-                relation=Relation.LEADS_TO,
-            ),
-        )
+        new_g = EditDeleteEdge(src="a", dst="b", relation=Relation.LEADS_TO).apply(self.base())
         assert new_g.edges == []
 
     def test_update_attr(self) -> None:
         new_attr = Attribute(condition="x", guidance="y", pitfalls="z")
-        new_g = apply_single(
-            self.base(),
-            EditUpdateAttr(
-                src="a",
-                dst="b",
-                relation=Relation.LEADS_TO,
-                attribute=new_attr,
-            ),
-        )
+        new_g = EditUpdateAttr(
+            src="a", dst="b", relation=Relation.LEADS_TO, attribute=new_attr
+        ).apply(self.base())
         assert new_g.edges[0].attribute == new_attr
 
 
@@ -743,7 +713,7 @@ class TestProperties:
     @given(small_acyclic_graph())
     @settings(max_examples=20, deadline=None)
     def test_apply_empty_edits_idempotent(self, g: ProceduralGraph) -> None:
-        assert apply_edits(g, []) == g
+        assert GraphEditor.apply(g, []) == g
 
     @given(small_acyclic_graph(), node_id_st)
     @settings(max_examples=20, deadline=None)
