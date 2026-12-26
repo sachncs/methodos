@@ -29,6 +29,7 @@ from methodos.evolution import (
     RoundOutcome,
     StructuralCheck,
     TraceTail,
+    TrainingStrides,
 )
 from methodos.llm import LLMClient
 from methodos.storage import SQLiteRepository, Task, Trajectory
@@ -573,6 +574,50 @@ class TestRejectionMemory:
         assert len(memory) == 1
 
 
+class TestTrainingStrides:
+    """Sequential stride selection of the training batch `B_k`."""
+
+    TASKS: ClassVar[tuple[Task, ...]] = tuple(Task(query=f"t{index}") for index in range(5))
+
+    @classmethod
+    def queries(cls, strides: TrainingStrides, round_index: int) -> list[str]:
+        return [task.query for task in strides.batch(round_index)]
+
+    def test_whole_split_without_stride(self) -> None:
+        strides = TrainingStrides(tasks=self.TASKS)
+        assert (
+            self.queries(strides, 1)
+            == self.queries(strides, 4)
+            == [
+                "t0",
+                "t1",
+                "t2",
+                "t3",
+                "t4",
+            ]
+        )
+
+    def test_consecutive_rounds_take_consecutive_strides(self) -> None:
+        strides = TrainingStrides(tasks=self.TASKS, stride=2)
+        assert self.queries(strides, 1) == ["t0", "t1"]
+        assert self.queries(strides, 2) == ["t2", "t3"]
+
+    def test_wraps_around_the_split(self) -> None:
+        strides = TrainingStrides(tasks=self.TASKS, stride=2)
+        assert self.queries(strides, 3) == ["t4", "t0"]
+        assert self.queries(strides, 4) == ["t1", "t2"]
+
+    def test_stride_larger_than_split_uses_whole_split(self) -> None:
+        assert self.queries(TrainingStrides(tasks=self.TASKS[:2], stride=10), 2) == ["t0", "t1"]
+
+    def test_empty_split_yields_empty_batches(self) -> None:
+        assert TrainingStrides(tasks=(), stride=3).batch(1) == []
+
+    def test_rejects_non_positive_stride(self) -> None:
+        with pytest.raises(ValueError, match="stride must be positive"):
+            TrainingStrides(tasks=self.TASKS, stride=0)
+
+
 class TestEvolutionEngineConstruction:
     """`EvolutionEngine` argument validation and wiring."""
 
@@ -672,6 +717,25 @@ class TestEvolutionEngineRun:
         assert len(refiner_calls) == 2
         assert "REJECTED" not in refiner_calls[0]
         assert "REJECTED" in refiner_calls[1]
+
+    async def test_rounds_draw_sequential_training_strides(self) -> None:
+        llm = RefinerScriptLLM("[]")
+        repo = InMemoryRepository()
+        engine = EvolutionEngine(
+            llm=llm,
+            repo=repo,
+            train_tasks=[Task(query="t1"), Task(query="t2"), Task(query="t3")],
+            val_tasks=[Task(query="v1")],
+            solver=StaticSolver(action="FINISH"),
+            k_rounds=3,
+            train_batch_size=2,
+        )
+        await engine.run(await self.seeded(repo))
+        batches = [
+            [query for query in ("t1", "t2", "t3") if f"# Task: {query} " in call]
+            for call in llm.refiner_calls()
+        ]
+        assert batches == [["t1", "t2"], ["t1", "t3"], ["t2", "t3"]]
 
     async def test_persists_final_graph(self) -> None:
         repo = InMemoryRepository()

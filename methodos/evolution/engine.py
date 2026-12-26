@@ -1,7 +1,7 @@
 """Algorithm 1 (paper §3.3): greedy self-evolution with rejection memory.
 
 For k in 1..K:
-  1. Diagnostic rollout on the training tasks.
+  1. Diagnostic rollout on the next sequential stride of training tasks.
   2. The refiner proposes edits from the traces and the rejection memory.
   3. The candidate is built and checked structurally.
   4. The acceptance gate compares candidate and incumbent validation
@@ -44,6 +44,50 @@ class RoundOutcome(StrEnum):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TrainingStrides:
+    """Selects the training batch `B_k` of each round (Algorithm 1, line 5).
+
+    The training split is consumed in sequential strides of `stride` tasks
+    (paper App. B.1): round 1 takes the first `stride` tasks, round 2 the
+    next `stride`, and so on, wrapping around to the start of the split when
+    it is exhausted.
+
+    Attributes:
+        tasks: The training split `D_train`, in order.
+        stride: Tasks per batch; `None` uses the whole split every round.
+    """
+
+    tasks: tuple[Task, ...]
+    stride: int | None = None
+
+    def __post_init__(self) -> None:
+        """Reject non-positive strides.
+
+        Raises:
+            ValueError: If `stride` is not positive.
+        """
+        if self.stride is not None and self.stride <= 0:
+            raise ValueError(f"stride must be positive, got {self.stride}")
+
+    def batch(self, round_index: int) -> list[Task]:
+        """Return the training batch of a round.
+
+        Args:
+            round_index: One-based round number `k`.
+
+        Returns:
+            `min(stride, len(tasks))` consecutive tasks starting at
+            `(k - 1) * stride`, wrapping around the end of the split.
+        """
+        count = len(self.tasks)
+        if count == 0:
+            return []
+        size = count if self.stride is None else min(self.stride, count)
+        start = ((round_index - 1) * size) % count
+        return [self.tasks[(start + offset) % count] for offset in range(size)]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class EvolutionState:
     """The incumbent graph and its validation rollouts.
 
@@ -61,7 +105,7 @@ class EvolutionEngine:
 
     Attributes:
         repo: Persistence port for the final graph and round decisions.
-        train: Tasks used to collect diagnostic traces.
+        train: Training split and its per-round batch selection.
         val: Tasks used to score candidate graphs.
         rounds: Number of evolution rounds K.
         runner: Runs the guided agent on tasks.
@@ -86,6 +130,7 @@ class EvolutionEngine:
         max_steps: int = 50,
         action_executor: ActionExecutor | None = None,
         gate: AcceptanceGate | None = None,
+        train_batch_size: int | None = None,
     ) -> None:
         """Initialize the evolution engine.
 
@@ -102,10 +147,12 @@ class EvolutionEngine:
             max_steps: Per-rollout step cap.
             action_executor: Host environment strategy for executing actions.
             gate: Acceptance rule; defaults to the paper's `MeanScoreGate`.
+            train_batch_size: Stride `S` of training tasks per round; `None`
+                runs the whole training split every round.
 
         Raises:
-            ValueError: If `k_rounds`, `l_max_tokens` or `max_steps` is not
-                positive.
+            ValueError: If `k_rounds`, `l_max_tokens`, `max_steps` or
+                `train_batch_size` is not positive.
         """
         if k_rounds <= 0:
             raise ValueError(f"k_rounds must be positive, got {k_rounds}")
@@ -114,7 +161,7 @@ class EvolutionEngine:
         if max_steps <= 0:
             raise ValueError(f"max_steps must be positive, got {max_steps}")
         self.repo = repo
-        self.train: list[Task] = list(train_tasks)
+        self.train = TrainingStrides(tasks=tuple(train_tasks), stride=train_batch_size)
         self.val: list[Task] = list(val_tasks)
         self.rounds = k_rounds
         self.runner = RolloutRunner(
@@ -163,7 +210,7 @@ class EvolutionEngine:
         Returns:
             The new incumbent when the candidate is accepted, else `state`.
         """
-        traces = await self.collect_diagnostic_traces(state.graph)
+        traces = await self.collect_diagnostic_traces(state.graph, round_index)
         edits = await self.refiner.propose(
             graph=state.graph, traces=traces, rejected=self.rejection.snapshot()
         )
@@ -251,16 +298,19 @@ class EvolutionEngine:
         logger.info("evolved_graph_saved", graph_id=saved.id, revision=saved.revision)
         return saved
 
-    async def collect_diagnostic_traces(self, graph: ProceduralGraph) -> list[Trajectory]:
-        """Run the agent on each training task and return the trajectories.
+    async def collect_diagnostic_traces(
+        self, graph: ProceduralGraph, round_index: int
+    ) -> list[Trajectory]:
+        """Run the agent on the round's training batch and return the trajectories.
 
         Args:
             graph: Graph that guides the agent.
+            round_index: One-based round number selecting the batch.
 
         Returns:
-            One trajectory per training task.
+            One trajectory per task of the training batch.
         """
-        return (await self.runner.run_all(graph, self.train)).trajectories
+        return (await self.runner.run_all(graph, self.train.batch(round_index))).trajectories
 
     async def evaluate(self, graph: ProceduralGraph) -> RolloutBatch:
         """Run the agent on each validation task.
@@ -274,4 +324,4 @@ class EvolutionEngine:
         return await self.runner.run_all(graph, self.val)
 
 
-__all__ = ["EvolutionEngine", "EvolutionState", "RoundOutcome"]
+__all__ = ["EvolutionEngine", "EvolutionState", "RoundOutcome", "TrainingStrides"]

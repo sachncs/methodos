@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from methodos.evolution.engine import EvolutionEngine, EvolutionState, RoundOutcome
+from methodos.evolution.engine import (
+    EvolutionEngine,
+    EvolutionState,
+    RoundOutcome,
+    TrainingStrides,
+)
 from methodos.evolution.gate import (
     AcceptanceGate,
     MeanScoreGate,
@@ -36,4 +41,5 @@ __all__ = [
     "RoundOutcome",
     "StructuralCheck",
     "TraceTail",
+    "TrainingStrides",
 ]
