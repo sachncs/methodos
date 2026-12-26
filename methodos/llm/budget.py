@@ -14,8 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+import structlog
+
 from methodos.llm.errors import BudgetExceededError
 from methodos.storage.backends import PostgresPool, SqliteDatabase
+
+logger = structlog.get_logger(__name__)
 
 
 class TokenBudget(Protocol):
@@ -237,6 +241,12 @@ class InMemoryTokenBudget:
             )
         self.consumed_tokens += requested
         self.consumed_cost_usd += request_cost
+        logger.debug(
+            "token_budget_reserved",
+            backend="memory",
+            requested_tokens=requested,
+            consumed_tokens=self.consumed_tokens,
+        )
         return input_tokens
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
@@ -373,6 +383,13 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
                 raise
         self.consumed_tokens = total
         self.consumed_cost_usd = total_cost
+        logger.debug(
+            "token_budget_reserved",
+            backend="sqlite",
+            key=self.key,
+            requested_tokens=requested,
+            consumed_tokens=total,
+        )
         return input_tokens
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
@@ -508,6 +525,13 @@ class PostgresTokenBudget:
             )
         self.consumed_tokens = int(row["consumed_tokens"])
         self.consumed_cost_usd += request_cost
+        logger.debug(
+            "token_budget_reserved",
+            backend="postgres",
+            key=self.key,
+            requested_tokens=requested,
+            consumed_tokens=self.consumed_tokens,
+        )
         return input_tokens
 
 
@@ -549,6 +573,7 @@ class ScopedTokenBudget:
             raise ValueError("scope must not be empty")
         if scope not in self.budgets:
             self.budgets[scope] = self.budget_factory(scope)
+            logger.info("scoped_token_budget_created", scope=scope)
         return self.budgets[scope]
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
@@ -588,4 +613,5 @@ class ScopedTokenBudget:
         """Close every scoped budget and forget them."""
         for budget in self.budgets.values():
             await budget.close()
+        logger.info("scoped_token_budgets_closed", scope_count=len(self.budgets))
         self.budgets.clear()

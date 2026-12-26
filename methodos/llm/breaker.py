@@ -12,7 +12,11 @@ import time
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+import structlog
+
 from methodos.storage.backends import PostgresPool, SqliteDatabase
+
+logger = structlog.get_logger(__name__)
 
 
 @runtime_checkable
@@ -86,11 +90,16 @@ class CircuitBreaker:
             return True
         if time.monotonic() - self.opened_at >= self.recovery_seconds:
             self.opened_at = None
+            logger.info("circuit_breaker_probe_allowed", backend="memory")
             return True
         return False
 
     async def record_success_async(self) -> None:
         """Close the circuit and clear consecutive failures."""
+        if self.failure_count or self.opened_at is not None:
+            logger.info(
+                "circuit_breaker_closed", backend="memory", failure_count=self.failure_count
+            )
         self.failure_count = 0
         self.opened_at = None
 
@@ -99,6 +108,12 @@ class CircuitBreaker:
         self.failure_count += 1
         if self.failure_count >= self.failure_threshold:
             self.opened_at = time.monotonic()
+            logger.warning(
+                "circuit_breaker_opened",
+                backend="memory",
+                failure_count=self.failure_count,
+                failure_threshold=self.failure_threshold,
+            )
 
 
 class SQLiteCircuitBreaker:
@@ -195,6 +210,7 @@ class SQLiteCircuitBreaker:
                         "UPDATE circuit_breakers SET probe_until = ? WHERE key = ?",
                         (now + self.recovery_seconds, self.key),
                     )
+                    logger.info("circuit_breaker_probe_allowed", backend="sqlite", key=self.key)
                     allowed = True
                 connection.commit()
                 return allowed
@@ -212,6 +228,7 @@ class SQLiteCircuitBreaker:
                 "probe_until = excluded.probe_until",
                 (self.key,),
             )
+        logger.debug("circuit_breaker_reset", backend="sqlite", key=self.key)
 
     def record_failure_blocking(self) -> None:
         """Run the record-failure transaction on the calling thread."""
@@ -233,6 +250,14 @@ class SQLiteCircuitBreaker:
                     (self.key, failures, opened_at),
                 )
                 connection.commit()
+                if opened_at is not None:
+                    logger.warning(
+                        "circuit_breaker_opened",
+                        backend="sqlite",
+                        key=self.key,
+                        failure_count=failures,
+                        failure_threshold=self.failure_threshold,
+                    )
             except Exception:  # pragma: no cover - defensive transaction rollback
                 connection.rollback()
                 raise
@@ -321,7 +346,8 @@ class PostgresCircuitBreaker:
                 now + self.recovery_seconds,
                 self.key,
             )
-            return True
+        logger.info("circuit_breaker_probe_allowed", backend="postgres", key=self.key)
+        return True
 
     async def record_success_async(self) -> None:
         """Close and reset the durable circuit."""
@@ -333,6 +359,7 @@ class PostgresCircuitBreaker:
                 "failure_count = 0, opened_at = NULL, probe_until = NULL",
                 self.key,
             )
+        logger.debug("circuit_breaker_reset", backend="postgres", key=self.key)
 
     async def record_failure_async(self) -> None:
         """Increment failures and open at the configured threshold."""
@@ -353,4 +380,12 @@ class PostgresCircuitBreaker:
                 self.key,
                 failures,
                 opened_at,
+            )
+        if opened_at is not None:
+            logger.warning(
+                "circuit_breaker_opened",
+                backend="postgres",
+                key=self.key,
+                failure_count=failures,
+                failure_threshold=self.failure_threshold,
             )

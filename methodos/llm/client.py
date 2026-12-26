@@ -11,11 +11,11 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 import litellm
+import structlog
 from opentelemetry import trace
 from prometheus_client import Counter
 from pydantic import BaseModel
@@ -25,7 +25,7 @@ from methodos.llm.budget import TokenBudget
 from methodos.llm.errors import BudgetExceededError, CircuitOpenError, LLMError
 from methodos.llm.retry import RetryPolicy
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 llm_tracer = trace.get_tracer("methodos.llm")
 LLM_ATTEMPTS = Counter(
     "methodos_llm_attempts_total",
@@ -47,26 +47,28 @@ class LLMClient(Protocol):
         temperature: float = 0.0,
         budget_scope: str | None = None,
     ) -> str:
-        """Return the assistant text for `system` + `user`."""
+        """Return the assistant text for `system` + `user`.
+
+        Args:
+            system: System prompt text.
+            user: User prompt text.
+            json_schema: Optional Pydantic model for structured output.
+            temperature: Sampling temperature.
+            budget_scope: Scope a scoped token budget charges.
+
+        Returns:
+            The assistant text.
+        """
         ...
 
 
 class LiteLLMClient:
     """Multi-provider LLM client backed by litellm.
 
-    Args:
-        model: model identifier understood by litellm (e.g. `"gpt-4o-mini"`,
-            `"anthropic/claude-sonnet-4-5"`, `"gemini/gemini-1.5-pro"`).
-        api_key: optional API key override; otherwise read from the
-            provider's standard environment variable by litellm.
-        api_base: optional custom API base URL.
-        timeout_seconds: total timeout for the complete request, including
-            retries and backoff.
-        max_retries: number of retries on transient failures (total
-            attempts = `max_retries + 1`).
-        retry_backoff_seconds: initial exponential delay between retries.
-        max_retry_backoff_seconds: upper bound for exponential backoff.
-        max_output_tokens: upper bound for generated response tokens.
+    The model identifier is anything litellm routes, e.g. `"gpt-4o-mini"`,
+    `"anthropic/claude-sonnet-4-5"` or `"gemini/gemini-1.5-pro"`. Without an
+    explicit API key litellm reads the provider's standard environment
+    variable.
     """
 
     def __init__(
@@ -101,6 +103,10 @@ class LiteLLMClient:
                 accounting when injected by the application. A
                 :class:`ScopedTokenBudget` requires `budget_scope` on every
                 request and is suitable for graph-scoped accounting.
+
+        Raises:
+            ValueError: If the model is empty or a numeric setting is out of
+                range.
         """
         if not model:
             raise ValueError("model must be a non-empty string")
@@ -122,17 +128,29 @@ class LiteLLMClient:
         self.budget = budget
 
     async def close(self) -> None:
-        """Close an injected budget store when it owns async resources."""
+        """Close the injected budget store and any resources it owns."""
         if self.budget is not None:
             await self.budget.close()
 
     async def complete_with_retries(self, kwargs: dict[str, Any]) -> str:
-        """Execute provider attempts within the caller's total timeout."""
+        """Execute provider attempts within the caller's total timeout.
+
+        Args:
+            kwargs: Keyword arguments for `litellm.acompletion`.
+
+        Returns:
+            The assistant text.
+
+        Raises:
+            CircuitOpenError: If the circuit breaker sheds the attempt.
+            LLMError: If a failure is permanent or every attempt failed.
+        """
         last_exc: Exception | None = None
         total_attempts = self.retry_policy.total_attempts
         for attempt in range(total_attempts):
             if not await self.circuit_breaker.allow_request_async():
                 LLM_ATTEMPTS.labels(self.model, "circuit_open").inc()
+                logger.warning("llm_circuit_open", model=self.model, attempt=attempt + 1)
                 raise CircuitOpenError(f"LLM provider circuit is open for model {self.model}")
             LLM_ATTEMPTS.labels(self.model, "started").inc()
             try:
@@ -151,6 +169,7 @@ class LiteLLMClient:
                     )
                 await self.circuit_breaker.record_success_async()
                 LLM_ATTEMPTS.labels(self.model, "succeeded").inc()
+                logger.debug("llm_attempt_succeeded", model=self.model, attempt=attempt + 1)
                 return content
             except LLMError:
                 LLM_ATTEMPTS.labels(self.model, "failed").inc()
@@ -158,24 +177,30 @@ class LiteLLMClient:
             except Exception as exc:
                 LLM_ATTEMPTS.labels(self.model, "failed").inc()
                 last_exc = exc
+                retryable = self.retry_policy.is_retryable(exc)
                 logger.warning(
-                    "litellm attempt %d/%d for model %s failed: %s",
-                    attempt + 1,
-                    total_attempts,
-                    self.model,
-                    exc,
+                    "llm_attempt_failed",
+                    model=self.model,
+                    attempt=attempt + 1,
+                    total_attempts=total_attempts,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    retryable=retryable,
                 )
-                if not self.retry_policy.is_retryable(exc):
+                if not retryable:
                     raise LLMError(f"non-retryable LLM call failure for {self.model}") from exc
                 await self.circuit_breaker.record_failure_async()
                 if self.retry_policy.should_wait(attempt):
-                    await asyncio.sleep(self.retry_policy.delay(exc, attempt))
+                    delay = self.retry_policy.delay(exc, attempt)
+                    logger.info(
+                        "llm_retry_scheduled",
+                        model=self.model,
+                        attempt=attempt + 1,
+                        delay_seconds=delay,
+                    )
+                    await asyncio.sleep(delay)
         assert last_exc is not None
-        logger.error(
-            "litellm exhausted %d attempts for model %s",
-            total_attempts,
-            self.model,
-        )
+        logger.error("llm_retries_exhausted", model=self.model, total_attempts=total_attempts)
         raise LLMError(
             f"LLM call to {self.model} failed after {total_attempts} attempts"
         ) from last_exc
@@ -208,6 +233,10 @@ class LiteLLMClient:
 
         Returns:
             Assistant text (or JSON string if `json_schema` is set).
+
+        Raises:
+            BudgetExceededError: If the token budget rejects the request.
+            LLMError: If the provider fails or the total timeout elapses.
         """
         if self.budget is not None:
             try:
@@ -218,6 +247,7 @@ class LiteLLMClient:
                 )
             except BudgetExceededError:
                 LLM_ATTEMPTS.labels(self.model, "budget_rejected").inc()
+                logger.warning("llm_budget_rejected", model=self.model, budget_scope=budget_scope)
                 raise
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system},
@@ -248,6 +278,7 @@ class LiteLLMClient:
                 return await self.complete_with_retries(kwargs)
         except TimeoutError as exc:
             LLM_ATTEMPTS.labels(self.model, "timeout").inc()
+            logger.warning("llm_request_timed_out", model=self.model, timeout_seconds=self.timeout)
             raise LLMError(f"LLM call to {self.model} exceeded its total timeout") from exc
 
 
@@ -262,7 +293,14 @@ class FailoverLLMClient:
     """
 
     def __init__(self, providers: Sequence[LLMClient]) -> None:
-        """Initialize with at least one provider in priority order."""
+        """Initialize with at least one provider in priority order.
+
+        Args:
+            providers: Clients to try, highest priority first.
+
+        Raises:
+            ValueError: If `providers` is empty.
+        """
         if not providers:
             raise ValueError("providers must contain at least one client")
         self.providers = tuple(providers)
@@ -276,7 +314,21 @@ class FailoverLLMClient:
         temperature: float = 0.0,
         budget_scope: str | None = None,
     ) -> str:
-        """Return the first successful response, failing only after all providers."""
+        """Return the first successful response, failing only after all providers.
+
+        Args:
+            system: System prompt text.
+            user: User prompt text.
+            json_schema: Optional Pydantic model for structured output.
+            temperature: Sampling temperature.
+            budget_scope: Optional budget scope forwarded to each provider.
+
+        Returns:
+            The first provider's assistant text.
+
+        Raises:
+            LLMError: If every provider fails; each failure is attached as a note.
+        """
         failures: list[LLMError] = []
         request_options: dict[str, Any] = {
             "system": system,
@@ -296,9 +348,11 @@ class FailoverLLMClient:
                     span.record_exception(exc)
                     failures.append(exc)
                     logger.warning(
-                        "LLM provider %d/%d failed; trying the next provider",
-                        index + 1,
-                        len(self.providers),
+                        "llm_provider_failed_over",
+                        provider_index=index,
+                        provider_count=len(self.providers),
+                        provider_type=type(provider).__name__,
+                        error=str(exc),
                     )
         error = LLMError(f"all {len(self.providers)} LLM providers failed")
         for failure in failures:
