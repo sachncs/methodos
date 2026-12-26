@@ -112,12 +112,24 @@ class EditDeleteNode(GraphEdit):
 
 
 class EditAddEdge(GraphEdit):
-    """Insert a new edge. Fails if the exact triplet already exists."""
+    """Insert a new edge.
+
+    Fails if an edge with the same `(src, dst, relation)` triplet already
+    exists, whatever its attribute; use `EditUpdateAttr` to change one.
+    """
 
     PHASE: ClassVar[int] = 3
 
     kind: Literal["add_edge"] = "add_edge"
     edge: Edge
+
+    def same_triplet(self, edge: Edge) -> bool:
+        """Return whether `edge` has this edit's (src, dst, relation) triplet."""
+        return (
+            edge.src == self.edge.src
+            and edge.dst == self.edge.dst
+            and edge.relation == self.edge.relation
+        )
 
     def apply(self, graph: ProceduralGraph) -> ProceduralGraph:
         """Return `graph` with `edge` appended.
@@ -129,14 +141,15 @@ class EditAddEdge(GraphEdit):
             The edited graph.
 
         Raises:
-            ValueError: If an endpoint is unknown or the edge already exists.
+            ValueError: If an endpoint is unknown or an edge with the same
+                `(src, dst, relation)` triplet already exists.
         """
         if self.edge.src not in graph.nodes or self.edge.dst not in graph.nodes:
             raise ValueError(
                 f"edge endpoints must reference existing nodes: "
                 f"{self.edge.src!r} or {self.edge.dst!r} unknown"
             )
-        if self.edge in graph.edges:
+        if any(self.same_triplet(edge) for edge in graph.edges):
             raise ValueError(f"edge {self.edge.src}->{self.edge.dst} already exists")
         return graph.model_copy(update={"edges": [*graph.edges, self.edge]})
 

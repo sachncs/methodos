@@ -78,6 +78,19 @@ class TestGraphEditor(EditTestCase):
         with pytest.raises(ValueError, match="already exists"):
             GraphEditor.apply(graph, [EditAddEdge(edge=GraphFactory.edge("a", "b"))])
 
+    def test_add_edge_duplicate_triplet_with_new_attribute_raises(
+        self, graph: ProceduralGraph
+    ) -> None:
+        edge = GraphFactory.edge("a", "b").model_copy(
+            update={"attribute": Attribute(guidance="other", pitfalls="other")}
+        )
+        with pytest.raises(ValueError, match="already exists"):
+            GraphEditor.apply(graph, [EditAddEdge(edge=edge)])
+
+    def test_add_edge_same_endpoints_new_relation(self, graph: ProceduralGraph) -> None:
+        edge = GraphFactory.edge("a", "b", relation=Relation.REQUIRES)
+        assert len(GraphEditor.apply(graph, [EditAddEdge(edge=edge)]).edges) == 2
+
     def test_delete_edge(self, graph: ProceduralGraph) -> None:
         edited = GraphEditor.apply(graph, [EditDeleteEdge(src="a", dst="b")])
         assert edited.edges == []

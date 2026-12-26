@@ -47,8 +47,8 @@ class GraphEditMachine(RuleBasedStateMachine):
     """Applies random single-edit batches and compares with a reference model.
 
     The model holds the node ids, the terminal ids and the edges as
-    `(src, dst, relation, attribute)` tuples in insertion order (exact
-    duplicates are rejected by `EditAddEdge`, so the list has none).
+    `(src, dst, relation, attribute)` tuples in insertion order (`EditAddEdge`
+    rejects a repeated `(src, dst, relation)` triplet, so the list has none).
     """
 
     ADAPTER: ClassVar[TypeAdapter[Edit]] = TypeAdapter(Edit)
@@ -113,7 +113,11 @@ class GraphEditMachine(RuleBasedStateMachine):
         if src == dst:
             return
         key = (src, dst, relation, attribute)
-        valid = src in self.nodes and dst in self.nodes and key not in self.edges
+        valid = (
+            src in self.nodes
+            and dst in self.nodes
+            and all(existing[:3] != key[:3] for existing in self.edges)
+        )
         edge = Edge(src=src, dst=dst, relation=relation, attribute=attribute)
         self.submit(EditAddEdge(edge=edge), valid=valid)
         if valid:

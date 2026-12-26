@@ -25,7 +25,7 @@ methodos — self-evolving procedural graph adapter for LLM agents.
 | `Attribute` | model | `methodos.domain.schema` | Textual attributes attached to every edge. |
 | `Edge` | model | `methodos.domain.schema` | A directed, attributed triplet between two procedure nodes. |
 | `Edit` | type alias | `methodos.domain.edits` | `= Annotated[EditAddNode \| EditDeleteNode \| EditAddEdge \| Ed...` |
-| `EditAddEdge` | model | `methodos.domain.edits` | Insert a new edge. Fails if the exact triplet already exists. |
+| `EditAddEdge` | model | `methodos.domain.edits` | Insert a new edge. |
 | `EditAddNode` | model | `methodos.domain.edits` | Insert a new node. Fails if the id already exists. |
 | `EditDeleteEdge` | model | `methodos.domain.edits` | Remove every edge from `src` to `dst`, whatever its relation (paper App. B.5). |
 | `EditDeleteNode` | model | `methodos.domain.edits` | Remove a node and all incident edges. |
@@ -90,7 +90,7 @@ Graph edit operations (paper §3.3) and their application to a graph.
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
 | `Edit` | type alias | `= Annotated[EditAddNode \| EditDeleteNode \| EditAddEdge \| Ed...` |  |
-| `EditAddEdge` | model | `(*, kind: Literal['add_edge'] = 'add_edge', edge: Edge)` | Insert a new edge. Fails if the exact triplet already exists. |
+| `EditAddEdge` | model | `(*, kind: Literal['add_edge'] = 'add_edge', edge: Edge)` | Insert a new edge. |
 | `EditAddNode` | model | `(*, kind: Literal['add_node'] = 'add_node', node: Node)` | Insert a new node. Fails if the id already exists. |
 | `EditDeleteEdge` | model | `(*, kind: Literal['delete_edge'] = 'delete_edge', src: str = Field(min_length=1, max_length=128), dst: str = Field(min_length=1, max_length=128))` | Remove every edge from `src` to `dst`, whatever its relation (paper App. B.5). |
 | `EditDeleteNode` | model | `(*, kind: Literal['delete_node'] = 'delete_node', node_id: str = Field(min_length=1, max_length=128))` | Remove a node and all incident edges. |
