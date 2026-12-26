@@ -1,73 +1,117 @@
 # Paper Mapping
 
-Each paper section is implemented at the following location.
+methodos implements *Procedural Graphs: Self-Evolving Execution Structures for
+LLM Agents* (Lu, Chen, Wu, Arik; Google; arXiv
+[2609.09153](https://arxiv.org/abs/2609.09153), September 2026). This page maps
+each equation, Algorithm 1 line and setting of the paper to the class or method
+that implements it, then lists every place where methodos deliberately differs.
 
-## Paper → Code
+References use `path::Class.method`. Every one names a symbol that exists in
+the current tree.
 
-| Paper section | Subject | Implementation |
+## Equations
+
+| Paper | Subject | Implementation |
 |---|---|---|
-| §3.1 | Formal representation (Relation, Attribute, Node, Edge, ProceduralGraph, Edit) | `methodos/domain/schema.py` |
-| §3.2 | `Match(a, V)` | `methodos/domain/graph.py::match_node` |
-| §3.2 | Neighborhood extraction | `methodos/domain/graph.py::neighborhood` |
-| §3.2 | `generate_guidance` (paper Eq. 2) | `methodos/guidance.py::generate_guidance` |
-| §3.2 | `w=3` trajectory window | `methodos/guidance.py::format_trajectory_window` |
-| §3.2 | `h=2` neighborhood radius | `methodos/domain/graph.py::neighborhood` (default `h=2`) |
-| §3.3 step 1 | Diagnostic rollout | `methodos/evolution/__init__.py::run_rollout` + `_collect_diagnostic_traces` |
-| §3.3 step 2 | Refiner LLM | `methodos/evolution/__init__.py::propose_edits` + `REFINER_SYSTEM_PROMPT` |
-| §3.3 step 3 | Validate candidate | `methodos/evolution/__init__.py::validate_candidate` |
-| §3.3 step 4 | Rejection memory | `methodos/evolution/__init__.py::RejectionMemory` |
-| §3.3 | `Tail_{L_max}` truncation | `methodos/domain/text.py::TokenTail` (used by `methodos/evolution/__init__.py::tail_concat`) |
-| §3.3 | Algorithm 1 orchestration | `methodos/evolution/__init__.py::EvolutionEngine.run` |
-| §4 | Settings (`h=2`, `w=3`, 1-hop neighborhood) | `methodos/adapter.py::PGAdapter.__init__` defaults |
-| §5.1 | Main results across benchmarks | `eval/hotpotqa/` (in-repo); other benchmarks via user-implemented harnesses |
-| §5.2 | Long-horizon resilience (EnterpriseArena) | User-implemented harness; see `docs/evaluation.md` |
-| §5.3 | Construction modes (5 strategies) | `methodos/evolution/__init__.py::EvolutionEngine.run` (algorithm 1) covers modes 1, 3, 5 |
-| §5.4 | Self-evolution over rounds | `methodos/evolution/__init__.py::EvolutionEngine.run` |
-| §5.5 | Localization vs full graph | Demonstrated by `guidance_hops` parameter in `PGAdapter` |
-| App. B.6 | Algorithm 1 pseudocode | `methodos/evolution/__init__.py::EvolutionEngine.run` (verbatim translation) |
+| Eq. 1, §3.1 | `G = (V, R, E, Φ)`, `E ⊆ V × R × V` | `methodos/domain/schema.py::ProceduralGraph` (`nodes` = V, `edges` = E), `Relation` (R), `Edge`, `Attribute` (Φ: condition, guidance, pitfalls) |
+| Eq. 2, §3.2 | `u_t = Match(a_{t-1}, V)` | `methodos/domain/locality.py::ActionMatcher.match` (exact match) |
+| Eq. 2, §3.2 | `G_t = N_h(u_t)`, or `G` when matching fails | `methodos/adapter.py::PGAdapter.locate`, which calls `methodos/domain/locality.py::NeighborhoodExtractor.extract` |
+| Eq. 2, §3.2 | `g_t = Ψ(G_t, q, T_{t-w:t})` | `methodos/guidance.py::GuidanceGenerator.generate`, prompt built by `methodos/guidance.py::GuidancePrompt.user_prompt` |
+| Eq. 2, §3.2 | `a_0 = Start` | `methodos/adapter.py::PGAdapter.last_action` returns `Start` before the first step |
+| Eq. 3, §3.2 | `a_t ~ P_solver(· | q, T_t, g_t)` | `methodos/adapter.py::PGAdapter.step`, which calls `Solver.step` with `AgentState` (guidance in `AgentState.context`) |
+| Eq. 4, §3.3 | `S_val(G)` = mean task score on `D_val` | `methodos/evolution/rollout.py::RolloutBatch.mean_score` over `methodos/evolution/engine.py::EvolutionEngine.evaluate` |
+| Eq. 5, §3.3 | Accept iff `S_val(G_cand) ≥ S_val(G_{k-1})` | `methodos/evolution/gate.py::MeanScoreGate.accepts` (the default gate) |
+| Eq. 6, §3.3 | `ΔG_{k+1} ~ P_refiner(· | G_k, C_{k+1}, H_rejected)` | `methodos/evolution/refiner.py::Refiner.propose`, prompt built by `Refiner.user_prompt` |
+| §3.3 step 1 | Task score `S_i ∈ [0, 1]` | `methodos/evolution/rollout.py::TaskScorer` (default `BinaryScorer`), range enforced by `RolloutResult` |
+| §3.3 step 4 | `Tail_{L_max}` keeps the last `L_max` tokens | `methodos/evolution/refiner.py::TraceTail.render`, which uses `methodos/domain/text.py::TokenTail.truncate` |
 
-## Notation → Identifier
+## Algorithm 1 (App. B.6)
 
-| Paper symbol | Python name | Location |
+| Line | Pseudocode | Implementation |
 |---|---|---|
-| `G` (procedural graph) | `ProceduralGraph` | `methodos/domain/schema.py` |
-| `N` (set of nodes) | `graph.nodes` (dict) | `methodos/domain/schema.py` |
-| `E` (set of edges) | `graph.edges` (list) | `methodos/domain/schema.py` |
-| `T` (set of terminals) | `graph.terminal_ids` (set) | `methodos/domain/schema.py` |
-| `a` (action name) | string passed to `match_node` | `methodos/domain/graph.py` |
-| `V` (nodes dict) | `graph.nodes` | — |
-| `h` (neighborhood hops) | `guidance_hops` parameter | `methodos/adapter.py` |
-| `w` (trajectory window) | `trajectory_window` parameter | `methodos/adapter.py` |
-| `g_t` (guidance text at step t) | return value of `generate_guidance` | `methodos/guidance.py` |
-| `s_t` (agent state at step t) | `AgentState` | `methodos/adapter.py` |
-| `q_t` (context block) | `AgentState.context` | `methodos/adapter.py` |
-| `ψ` (LLM guidance model) | `LLMClient.complete` (called by `generate_guidance`) | `methodos/llm/__init__.py` |
-| `T_max` (max token budget) | `l_max_tokens` parameter | `methodos/evolution/__init__.py::EvolutionEngine.__init__` |
-| `H_rejected` (rejection history) | `RejectionMemory` | `methodos/evolution/__init__.py` |
-| `S_val` (validation score) | `_score_validation` (mean of rollout scores on val tasks) | `methodos/evolution/__init__.py` |
+| 1 | `S_0 ← Evaluate(G_0, D_val)` | `methodos/evolution/engine.py::EvolutionEngine.run` evaluates the starting graph once |
+| 2 | `H_rejected ← []` | `methodos/evolution/memory.py::RejectionMemory` created in `EvolutionEngine.__init__` |
+| 3 | `for k = 1..K` | `EvolutionEngine.run`, `k_rounds` = K |
+| 4 | `G_k ← G_{k-1}; S_k ← S_{k-1}` | `methodos/evolution/engine.py::EvolutionEngine.run_round` returns the incoming `EvolutionState` unless the candidate is accepted |
+| 5 | Select training batch `B_k ⊂ D_train` | `methodos/evolution/engine.py::TrainingStrides.batch` (sequential strides with wraparound, App. B.1) |
+| 6 | `E_k ← Rollout(G_{k-1}, B_k)` | `methodos/evolution/engine.py::EvolutionEngine.collect_diagnostic_traces`, which calls `methodos/evolution/rollout.py::RolloutRunner.run_all` |
+| 7 | `C_k ← Tail_{L_max}(ConcatTrajectories(E_k))` | `methodos/evolution/refiner.py::TraceTail.render` with `Refiner.context_tokens` = `L_max` |
+| 8 | `R_k ← SerializeRejections(H_rejected)` | `methodos/evolution/memory.py::RejectionMemory.snapshot` and `Rejection.render` |
+| 9 | `ΔG_k ← Refiner(G_{k-1}, C_k, {S_i}, R_k)` | `methodos/evolution/refiner.py::Refiner.propose`; per-task scores appear in each trace header; the reply is parsed by `RefinerResponseParser.parse` |
+| 10 | `(G_cand, d_k) ← PrepareCandidate(G_{k-1}, ΔG_k, c)` | `methodos/evolution/gate.py::StructuralCheck.prepare` returns `PreparedCandidate` (`graph`, `diagnostics`); edits are applied by `methodos/domain/edits.py::GraphEditor.apply` |
+| 11–13 | On `d_k ≠ ∅`, append `(ΔG_k, G_cand, E_k, d_k)` and skip validation | `EvolutionEngine.run_round` adds a `Rejection` with `diagnostics` and records `RoundOutcome.REJECTED_STRUCTURAL` |
+| 15 | `S_cand ← Evaluate(G_cand, D_val)` | `methodos/evolution/engine.py::EvolutionEngine.evaluate` |
+| 16–17 | If `S_cand ≥ S_{k-1}`, accept (ties included) | `AcceptanceGate.accepts`, by default `methodos/evolution/gate.py::MeanScoreGate.accepts`; `RoundOutcome.ACCEPTED` |
+| 19 | Else append `(ΔG_k, G_cand, E_k, S_cand)` | `EvolutionEngine.run_round` adds a `Rejection` with `val_score` and records `RoundOutcome.REJECTED_SCORE` |
+| 22 | `return G_K` | `methodos/evolution/engine.py::EvolutionEngine.persist` saves the retained graph with a revision check and returns it |
 
-## Paper claims → Evidence in code
+### PrepareCandidate details (App. B.6)
 
-| Paper claim | Where in code |
+| Paper | Implementation |
 |---|---|
-| Procedural graphs are the procedural counterpart of knowledge graphs | `methodos/domain/schema.py::ProceduralGraph` (typed triplets, same shape as a KG minus literal values) |
-| `Match(a, V)` does exact-string matching | `methodos/domain/graph.py::match_node` |
-| `generate_guidance` is paper Eq. 2 | `methodos/guidance.py::generate_guidance` (locate done by caller; extract+generate done here) |
-| Self-evolution follows Algorithm 1 | `methodos/evolution/__init__.py::EvolutionEngine.run` |
-| Rejection memory is bounded FIFO | `methodos/evolution/__init__.py::RejectionMemory` (uses `collections.deque(maxlen=...)`) |
-| `Tail_{L_max}` truncates from beginning, preserves end | `methodos/evolution/__init__.py::tail_concat` |
-| Subgraphs are 2-hop neighborhoods (default) | `methodos/adapter.py::PGAdapter.__init__` default `guidance_hops=2` |
-| Trajectory window is 3 steps (default) | `methodos/adapter.py::PGAdapter.__init__` default `trajectory_window=3` |
+| Delete edges and nodes before adding nodes and edges | `methodos/domain/edits.py::GraphEditor.ordered` (phases: `EditDeleteEdge`, `EditDeleteNode`, `EditAddNode`, `EditAddEdge`, then `EditUpdateAttr`) |
+| A `delete_edges` entry removes all edges between the endpoints, whatever the relation (App. B.5) | `methodos/domain/edits.py::EditDeleteEdge.apply` |
+| Malformed edits and missing endpoints are failures | `GraphEdit.apply` raises `ValueError`; `StructuralCheck.prepare` turns it into an `edit_failed` diagnostic |
+| Without cycles allowed, remove cycle-closing edges before validation | `methodos/domain/analysis.py::GraphAnalyzer.repair_cycles` (back edges of `GraphAnalyzer.cycle_closing_pairs`) called by `StructuralCheck.prepare` |
+| With cycles allowed, skip repair and the acyclicity check | `StructuralCheck.allow_cycles`, `GraphAnalyzer.validate(allow_cycles=True)` |
+| Every node needs a directed path to a terminal | `methodos/domain/analysis.py::GraphAnalyzer.validate` (`unreachable_from_terminal`) |
+| Null condition for an unconditional transition (App. B.5, rule 2) | `methodos/domain/schema.py::Attribute.condition` is `str | None` |
 
-## Deviations from paper
+## Settings
 
-| Aspect | Paper | methodos | Rationale |
+| Paper | Value | Implementation |
+|---|---|---|
+| §4 neighbourhood radius `h` | 2 | `PGAdapter(guidance_hops=2)`, `NeighborhoodExtractor.hops` |
+| §4 trajectory window `w` | 3 | `PGAdapter(trajectory_window=3)`, `GuidanceGenerator.window`, `GuidancePrompt.window` |
+| §4 greedy decoding | temperature 0 | `GuidanceGenerator.generate` and `Refiner.propose` call the LLM with `temperature=0.0` |
+| App. B.1 stride `S` | 100 (HotpotQA), 20 (MultiChallenge) | `EvolutionEngine(train_batch_size=...)` → `TrainingStrides.stride` |
+| §3.3 `L_max` | not stated | `methodos/evolution/refiner.py::Refiner.DEFAULT_L_MAX_TOKENS` = 8000, shared by `EvolutionEngine(l_max_tokens=...)` |
+| Algorithm 1 cycle policy `c` | per task | `EvolutionEngine(allow_cycles=...)` → `StructuralCheck.allow_cycles` |
+
+## Notation
+
+| Paper symbol | Python name |
+|---|---|
+| `G`, `V`, `E` | `ProceduralGraph`, `ProceduralGraph.nodes`, `ProceduralGraph.edges` |
+| `R` | `Relation` |
+| `Φ(e)` | `Edge.attribute` (`Attribute`) |
+| `q`, `T_t` | `AgentState.query`, `AgentState.trajectory` |
+| `g_t` | return value of `GuidanceGenerator.generate`, placed in `AgentState.context` |
+| `Ψ` | `LLMClient.complete` called by `GuidanceGenerator.generate` |
+| `h`, `w` | `guidance_hops`, `trajectory_window` |
+| `K`, `L_max`, `c` | `k_rounds`, `l_max_tokens`, `allow_cycles` |
+| `B_k`, `S` | `TrainingStrides.batch(k)`, `train_batch_size` |
+| `E_k` | `RolloutBatch` from `RolloutRunner.run_all` |
+| `S_i` | `RolloutResult.score` (`Trajectory.score`) |
+| `S_k` | `EvolutionState.validation.mean_score` |
+| `d_k` | `PreparedCandidate.diagnostics` |
+| `H_rejected` | `RejectionMemory` of `Rejection` entries |
+
+## Paper-reported results
+
+The paper's HotpotQA construction-strategy table (§5.3, Table 2) reports
+Mode 5 (scratch graph with online evolution) at 66.30 Ans EM and 78.79 Ans F1,
+against 58.8 EM and 71.21 F1 for the unguided baseline. These are the paper's
+numbers, not methodos measurements; `eval/hotpotqa/` is the harness for
+reproducing them.
+
+## Divergences from the paper
+
+| Aspect | Paper | methodos | Why |
 |---|---|---|---|
-| Graph storage | unspecified | SQLite default, FS optional | Production-grade persistence is not the paper's focus; SQLite is the right default |
-| Vector search | described in §5.5 as future work | `SqliteVecIndex` opt-in | We added fuzzy Match for production robustness (paper notes exact-match brittleness as a limitation) |
-| Solver signature | unspecified | `async def step(state) -> str` Protocol | Hosts plug in their existing agent loop without modification |
-| CLI / HTTP | not in paper | Typer CLI + FastAPI service | Production deployment needs an API surface; not in paper scope but obvious extension |
-| Eval harness | paper evaluates 7 benchmarks | HotpotQA only in-repo | Heavy benchmarks need domain-specific simulators (τ-bench, EnterpriseArena) that don't belong in a library |
-
-All other algorithm-level details are implemented verbatim per the
-paper's pseudocode (App. B.6).
+| Attribute updates | Delete the edge and re-add it with new attributes | Also offers `EditUpdateAttr` (`update_attr`), applied after all additions | One edit instead of two for the common case; equivalent to delete + add. Persisted edits are unaffected, so no migration exists |
+| Relation vocabulary | `LEADS_TO`, `TRIGGERS`, `PROVIDES_INPUT_FOR`, `CONVERGES_TO` (App. B.4) | `Relation.LEADS_TO`, `Relation.REQUIRES`, `Relation.REPLACES` | Stable wire format kept from earlier releases; only `LEADS_TO` is shared |
+| Refiner reply format | One object with `add_nodes`, `delete_nodes`, `add_edges`, `delete_edges` arrays | One JSON array of `kind`-tagged edits (`Edit` union) | Pydantic discriminated union; batch order is restored by `GraphEditor.ordered` |
+| Invalid refiner items | Malformed edits fail the candidate | `RefinerResponseParser.parse` drops items that do not validate and keeps the rest | A single malformed item should not discard an otherwise valid proposal |
+| Terminals | Nodes with zero out-degree | `ProceduralGraph.terminal_ids` when declared; zero out-degree (`GraphAnalyzer.infer_terminals`) only when none is declared | Lets authors mark explicit end states |
+| Self-loops | Not discussed | Rejected by the `Edge` validator | A self-loop gives ambiguous guidance |
+| Doom loops | Not discussed | `RolloutRunner.run` aborts a rollout when the solver repeats its previous action | Stops runaway rollouts early |
+| Acceptance gate | `S_cand ≥ S_prev` (Eq. 5) | Same rule by default (`MeanScoreGate`); `PairedBootstrapGate` is opt-in through `EvolutionEngine(gate=...)` | The `≥` rule accepts about half of no-op candidates (`scripts/gate_simulation.py`: 0.60 over 200 rounds of n=50, p=0.6); the paired bootstrap gate accepts 0.02 |
+| Training batches | Sequential strides of `S` samples | Same with `train_batch_size`; the default `None` uses the whole training split every round | Small task sets need no stride |
+| Rejection memory | Unbounded list of `(ΔG, G_cand, E_k, d_k or S_cand)` | Bounded FIFO (`rejection_memory_size`, default 32) of `Rejection(edits, val_score, diagnostics)`; the refiner sees edits plus score or diagnostics, not candidate graphs or traces | Keeps the refiner prompt bounded; the candidate is reproducible from the incumbent and the edits |
+| Cycle repair choice | Unspecified which edge to drop | All edges of each DFS back edge, visiting nodes in insertion order and edges in list order; logged as `graph_cycle_repaired` | Deterministic and auditable |
+| `L_max` | Unstated | 8000 tokens, approximated as 4 characters per token (`TokenTail.CHARS_PER_TOKEN`) | No tokenizer dependency |
+| Task scores | `S_i ∈ [0, 1]` | Binary by default (`BinaryScorer`); fractional through a `TaskScorer`; out-of-range scores raise `ValueError` | The environment protocol only signals success or failure |
+| Guidance caching | Not discussed | `GuidanceCache` keyed by `GuidanceKey` (graph id, query, last action, trajectory window) | Repeated identical prompts reuse the guidance |
+| Persistence and serving | Out of scope | SQLite, filesystem and Postgres stores, a CLI and a FastAPI service | Production deployment |
+| Benchmarks | Seven benchmarks | HotpotQA harness only (`eval/hotpotqa/`) | Other benchmarks need their own simulators |
