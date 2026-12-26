@@ -62,3 +62,12 @@ class TestMetricsContract:
         exposed = MetricsContract.exposed(client.get("/metrics").text)
         missing = sorted(MetricsContract.referenced() - exposed)
         assert missing == []
+
+    def test_unknown_methods_share_one_label(self, client: TestClient) -> None:
+        assert client.request("FOO123", "/health").status_code == 405
+        client.request("PROPFIND", "/v1/graphs/missing")
+        exposition = client.get("/metrics").text
+        assert "FOO123" not in exposition
+        assert "PROPFIND" not in exposition
+        assert 'methodos_http_requests_total{method="other",status="405"}' in exposition
+        assert 'methodos_http_request_duration_seconds_count{method="other"}' in exposition

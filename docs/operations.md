@@ -35,8 +35,8 @@ by the alert rules or the dashboard disappears.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `methodos_http_requests_total` | counter | `method`, `status` | HTTP requests handled, including middleware rejections |
-| `methodos_http_request_duration_seconds` | histogram | `method` | HTTP request latency |
+| `methodos_http_requests_total` | counter | `method`, `status` | HTTP requests handled, including middleware rejections; `method` is a standard method (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`) or `other` |
+| `methodos_http_request_duration_seconds` | histogram | `method` | HTTP request latency, with the same bounded `method` label |
 | `methodos_auth_failures_total` | counter | `reason` (`unauthorized`, `forbidden`) | Authentication and authorization failures |
 | `methodos_llm_attempts_total` | counter | `model`, `outcome` (`started`, `succeeded`, `failed`, `timeout`, `circuit_open`, `budget_rejected`) | LLM provider attempts |
 | `methodos_evolution_jobs` | gauge | `state` (`queued`, `running`, `failed`) | Job queue depth, when a runner with counts is configured |

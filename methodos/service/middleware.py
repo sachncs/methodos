@@ -161,7 +161,13 @@ class ObservedSend:
         log_completion: Whether to log `http_request_completed`.
         started: Whether the response start has been sent.
         SECURITY_HEADERS: Browser-security headers added to every response.
+        METRIC_METHODS: Methods reported as their own metric label; any other
+            method is reported as `other`, so clients cannot create series.
     """
+
+    METRIC_METHODS: ClassVar[frozenset[str]] = frozenset(
+        {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+    )
 
     SECURITY_HEADERS: ClassVar[Mapping[str, str]] = {
         "x-content-type-options": "nosniff",
@@ -198,6 +204,18 @@ class ObservedSend:
         self.log_completion = log_completion
         self.started = False
 
+    @classmethod
+    def metric_method(cls, method: str) -> str:
+        """Return the bounded metric label of a request method.
+
+        Args:
+            method: The method exactly as the client sent it.
+
+        Returns:
+            `method` when it is a standard method, else `other`.
+        """
+        return method if method in cls.METRIC_METHODS else "other"
+
     async def __call__(self, message: Message) -> None:
         """Forward `message`, decorating and measuring the response start."""
         if message["type"] == "http.response.start":
@@ -207,9 +225,10 @@ class ObservedSend:
             for name, value in self.SECURITY_HEADERS.items():
                 headers[name] = value
             status_code = message["status"]
-            HTTP_REQUESTS.labels(self.method, str(status_code)).inc()
+            method_label = self.metric_method(self.method)
+            HTTP_REQUESTS.labels(method_label, str(status_code)).inc()
             duration = time.perf_counter() - self.started_at
-            HTTP_LATENCY.labels(self.method).observe(duration)
+            HTTP_LATENCY.labels(method_label).observe(duration)
             if self.log_completion:
                 logger.info(
                     "http_request_completed",
