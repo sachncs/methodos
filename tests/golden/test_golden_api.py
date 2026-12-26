@@ -65,12 +65,17 @@ class GoldenHttpRecorder:
         return record
 
     def metric_types(self, path: str) -> dict[str, Any]:
-        """Record only the metric families exposed at `path` (values are volatile)."""
+        """Record the metric families at `path`.
+
+        Values are volatile, and `*_created` gauges only appear once a labelled
+        series has been touched (which depends on test order), so both are
+        left out.
+        """
         response = self.client.get(path)
         families = sorted(
             line.removeprefix("# TYPE ")
             for line in response.text.splitlines()
-            if line.startswith("# TYPE methodos")
+            if line.startswith("# TYPE methodos") and "_created " not in line
         )
         record = {"request": f"GET {path}", "status": response.status_code, "body": families}
         self.records.append(record)

@@ -547,8 +547,6 @@
         'methodos_evolution_jobs gauge',
         'methodos_evolution_worker gauge',
         'methodos_http_request_duration_seconds histogram',
-        'methodos_http_request_duration_seconds_created gauge',
-        'methodos_http_requests_created gauge',
         'methodos_http_requests_total counter',
         'methodos_llm_attempts_total counter',
       ]),
