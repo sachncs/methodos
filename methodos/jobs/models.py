@@ -1,0 +1,90 @@
+"""Value objects and errors shared by evolution-job stores, workers and runners."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvolutionJob:
+    """Durable state for one evolution request.
+
+    Attributes:
+        job_id: Stable identifier assigned at creation.
+        graph_id: Graph the evolution runs against.
+        k_rounds: Number of evolution rounds requested.
+        status: One of `JOB_STATUSES`.
+        detail: Human-readable note about the latest transition.
+        idempotency_key: Stored (tenant-prefixed) idempotency key, if any.
+        request_fingerprint: Hash of the request fields protected by the key.
+        created_at: Creation time in seconds since the epoch.
+        updated_at: Last transition time in seconds since the epoch.
+        attempt_count: Number of times a worker has claimed the job.
+        lease_expires_at: Expiry of the current worker lease, if running.
+        lease_token: Fencing token of the current worker lease, if running.
+        tenant_id: Owning tenant, or `None` for unscoped jobs.
+    """
+
+    job_id: str
+    graph_id: str
+    k_rounds: int
+    status: str
+    detail: str | None
+    idempotency_key: str | None
+    request_fingerprint: str
+    created_at: float
+    updated_at: float
+    attempt_count: int
+    lease_expires_at: float | None
+    lease_token: str | None
+    tenant_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvolutionJobCounts:
+    """Low-cardinality queue counts suitable for metrics.
+
+    Attributes:
+        queued: Jobs waiting for a worker.
+        running: Jobs currently leased by a worker.
+        failed: Jobs that reached the terminal failed state.
+    """
+
+    queued: int
+    running: int
+    failed: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EvolutionWorkerHealth:
+    """Operational heartbeat state for a supervised worker.
+
+    Attributes:
+        running: Whether the worker loop is active.
+        last_heartbeat: Time of the most recent heartbeat, if any.
+        consecutive_errors: Loop iterations that failed in a row.
+        last_error: Exception type name of the latest loop failure.
+    """
+
+    running: bool
+    last_heartbeat: float | None
+    consecutive_errors: int
+    last_error: str | None
+
+
+class JobIdempotencyConflictError(RuntimeError):
+    """Raised when a key is reused for a different evolution request."""
+
+
+class JobQuotaExceededError(RuntimeError):
+    """Raised when a tenant has reached its active evolution-job quota."""
+
+
+class JobNotFoundError(FileNotFoundError):
+    """Raised when updating a job that does not exist."""
+
+
+class JobLeaseLostError(RuntimeError):
+    """Raised when a worker no longer owns the job lease."""

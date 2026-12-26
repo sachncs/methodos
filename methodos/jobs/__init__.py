@@ -14,68 +14,22 @@ import logging
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from methodos.jobs.models import (
+    JOB_STATUSES,
+    EvolutionJob,
+    EvolutionJobCounts,
+    EvolutionWorkerHealth,
+    JobIdempotencyConflictError,
+    JobLeaseLostError,
+    JobNotFoundError,
+    JobQuotaExceededError,
+)
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
-JOB_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class EvolutionJob:
-    """Durable state for one evolution request."""
-
-    job_id: str
-    graph_id: str
-    k_rounds: int
-    status: str
-    detail: str | None
-    idempotency_key: str | None
-    request_fingerprint: str
-    created_at: float
-    updated_at: float
-    attempt_count: int
-    lease_expires_at: float | None
-    lease_token: str | None
-    tenant_id: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class EvolutionJobCounts:
-    """Low-cardinality queue counts suitable for metrics."""
-
-    queued: int
-    running: int
-    failed: int
-
-
-@dataclass(frozen=True, slots=True)
-class EvolutionWorkerHealth:
-    """Operational heartbeat state for a supervised worker."""
-
-    running: bool
-    last_heartbeat: float | None
-    consecutive_errors: int
-    last_error: str | None
-
-
-class JobIdempotencyConflictError(RuntimeError):
-    """Raised when a key is reused for a different evolution request."""
-
-
-class JobQuotaExceededError(RuntimeError):
-    """Raised when a tenant has reached its active evolution-job quota."""
-
-
-class JobNotFoundError(FileNotFoundError):
-    """Raised when updating a job that does not exist."""
-
-
-class JobLeaseLostError(RuntimeError):
-    """Raised when a worker no longer owns the job lease."""
 
 
 @runtime_checkable
@@ -1013,10 +967,15 @@ class StoreBackedEvolutionRunner:
 __all__ = [
     "JOB_STATUSES",
     "EvolutionJob",
+    "EvolutionJobCounts",
     "EvolutionJobExecutor",
+    "EvolutionJobLeaseStore",
+    "EvolutionJobMetricsStore",
     "EvolutionJobStore",
     "EvolutionJobWorker",
+    "EvolutionWorkerHealth",
     "JobIdempotencyConflictError",
+    "JobLeaseLostError",
     "JobNotFoundError",
     "JobQuotaExceededError",
     "PostgresEvolutionJobStore",
