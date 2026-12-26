@@ -439,14 +439,44 @@ class TestStructuralCheck:
         assert candidate.graph is None
         assert candidate.diagnostics == ("edit_failed: node 'search' already exists",)
 
-    def test_returns_none_on_introducing_cycle_when_disallowed(self, attribute: Attribute) -> None:
+    def test_repairs_introduced_cycle_when_disallowed(self, attribute: Attribute) -> None:
         cycle_edit = EditAddEdge(
             edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
         )
         candidate = StructuralCheck(allow_cycles=False).prepare(
             SampleGraphs.three_node(), [cycle_edit]
         )
+        assert candidate.graph == SampleGraphs.three_node()
+        assert candidate.diagnostics == ()
+
+    def test_repair_can_leave_unreachable_nodes(self, attribute: Attribute) -> None:
+        graph = ProceduralGraph(
+            id="g",
+            nodes={"s": Node(id="s"), "x": Node(id="x"), "t": Node(id="t")},
+            edges=[
+                Edge(src="s", dst="x", relation=Relation.LEADS_TO, attribute=attribute),
+                Edge(src="s", dst="t", relation=Relation.LEADS_TO, attribute=attribute),
+            ],
+            terminal_ids={"t"},
+        )
+        back = EditAddEdge(
+            edge=Edge(src="x", dst="s", relation=Relation.LEADS_TO, attribute=attribute)
+        )
+        candidate = StructuralCheck().prepare(graph, [back])
         assert candidate.graph is None
+        assert candidate.diagnostics == (
+            "unreachable_from_terminal: node 'x' cannot reach any terminal",
+        )
+
+    def test_keeps_cycles_when_allowed(self, attribute: Attribute) -> None:
+        cycle_edit = EditAddEdge(
+            edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
+        )
+        candidate = StructuralCheck(allow_cycles=True).prepare(
+            SampleGraphs.three_node(), [cycle_edit]
+        )
+        assert candidate.graph is not None
+        assert len(candidate.graph.edges) == 3
 
     def test_returns_none_on_unreachable_node(self) -> None:
         candidate = StructuralCheck().prepare(

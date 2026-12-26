@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given, settings
 
 from methodos.domain.analysis import GraphAnalyzer, StructuralIssue
-from methodos.domain.schema import ProceduralGraph
+from methodos.domain.schema import ProceduralGraph, Relation
 from tests.domain.support import GraphFactory, GraphStrategies
 
 
@@ -186,6 +186,54 @@ class TestHasCycle:
         analyzer = GraphAnalyzer(generated)
         expected = any(analyzer.has_path_to(edge.dst, {edge.src}) for edge in generated.edges)
         assert analyzer.has_cycle() is expected
+
+
+class TestRepairCycles:
+    """`GraphAnalyzer.repair_cycles` drops cycle-closing edges deterministically."""
+
+    def test_acyclic_graph_is_unchanged(self) -> None:
+        graph = GraphFactory.graph("abc", [("a", "b"), ("b", "c")], {"c"})
+        repair = GraphAnalyzer(graph).repair_cycles()
+        assert repair.graph == graph
+        assert repair.removed == ()
+
+    def test_removes_the_edge_closing_a_cycle(self) -> None:
+        graph = GraphFactory.graph("abc", [("a", "b"), ("b", "c"), ("c", "a")], {"c"})
+        repair = GraphAnalyzer(graph).repair_cycles()
+        assert repair.removed == (GraphFactory.edge("c", "a"),)
+        assert [(edge.src, edge.dst) for edge in repair.graph.edges] == [("a", "b"), ("b", "c")]
+
+    def test_removes_every_relation_between_closing_endpoints(self) -> None:
+        graph = GraphFactory.graph("ab", [("a", "b")], {"b"})
+        graph = graph.model_copy(
+            update={
+                "edges": [
+                    *graph.edges,
+                    GraphFactory.edge("b", "a"),
+                    GraphFactory.edge("b", "a", relation=Relation.REQUIRES),
+                ]
+            }
+        )
+        repair = GraphAnalyzer(graph).repair_cycles()
+        assert len(repair.removed) == 2
+        assert repair.graph.edges == [GraphFactory.edge("a", "b")]
+
+    def test_choice_follows_node_order(self) -> None:
+        graph = GraphFactory.graph("ba", [("a", "b"), ("b", "a")])
+        assert GraphAnalyzer(graph).cycle_closing_pairs() == {("a", "b")}
+
+    def test_does_not_mutate_input(self) -> None:
+        graph = GraphFactory.graph("ab", [("a", "b"), ("b", "a")])
+        GraphAnalyzer(graph).repair_cycles()
+        assert len(graph.edges) == 2
+
+    @given(GraphStrategies.directed_graph())
+    @settings(max_examples=60, deadline=None)
+    def test_repaired_graph_is_acyclic(self, generated: ProceduralGraph) -> None:
+        repair = GraphAnalyzer(generated).repair_cycles()
+        assert GraphAnalyzer(repair.graph).has_cycle() is False
+        assert len(repair.graph.edges) + len(repair.removed) == len(generated.edges)
+        assert bool(repair.removed) is GraphAnalyzer(generated).has_cycle()
 
 
 class TestStructuralIssue:

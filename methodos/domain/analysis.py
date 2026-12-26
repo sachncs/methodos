@@ -1,7 +1,8 @@
 """Structural analysis of a `ProceduralGraph`: reachability, cycles, validation.
 
 All checks are deterministic and side-effect free. Reachability uses BFS and
-cycle detection uses DFS three-color marking.
+cycle detection uses DFS three-color marking; cycle repair drops the
+cycle-closing (back) edges that the same DFS finds.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from enum import IntEnum
 
 import structlog
 
-from methodos.domain.schema import ProceduralGraph
+from methodos.domain.schema import Edge, ProceduralGraph
 
 logger = structlog.get_logger(__name__)
 
@@ -44,6 +45,19 @@ class VisitColor(IntEnum):
     WHITE = 0
     GRAY = 1
     BLACK = 2
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CycleRepair:
+    """Result of `GraphAnalyzer.repair_cycles`.
+
+    Attributes:
+        graph: The acyclic graph.
+        removed: The cycle-closing edges that were dropped, in edge order.
+    """
+
+    graph: ProceduralGraph
+    removed: tuple[Edge, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +158,73 @@ class GraphAnalyzer:
         colors[node_id] = VisitColor.BLACK
         return False
 
+    def cycle_closing_pairs(self) -> set[tuple[str, str]]:
+        """Return the `(src, dst)` pairs of the back edges of a deterministic DFS.
+
+        The DFS starts from nodes in insertion order and follows edges in list
+        order, so the same graph always yields the same pairs. Removing every
+        edge between these pairs leaves the graph acyclic.
+
+        Returns:
+            The cycle-closing endpoint pairs; empty for an acyclic graph.
+        """
+        adjacency = self.adjacency()
+        colors = dict.fromkeys(self.graph.nodes, VisitColor.WHITE)
+        pairs: set[tuple[str, str]] = set()
+        for node_id in self.graph.nodes:
+            if colors[node_id] is VisitColor.WHITE:
+                self.collect_back_edges(node_id, adjacency, colors, pairs)
+        return pairs
+
+    def collect_back_edges(
+        self,
+        node_id: str,
+        adjacency: dict[str, list[str]],
+        colors: dict[str, VisitColor],
+        pairs: set[tuple[str, str]],
+    ) -> None:
+        """Depth-first visit of `node_id` that records every back edge.
+
+        Args:
+            node_id: Node to visit.
+            adjacency: Adjacency map of the graph.
+            colors: Mutable DFS marking shared across the traversal.
+            pairs: Receives `(src, dst)` of each edge into a node on the stack.
+        """
+        colors[node_id] = VisitColor.GRAY
+        for following in adjacency.get(node_id, ()):
+            if colors[following] is VisitColor.GRAY:
+                pairs.add((node_id, following))
+            elif colors[following] is VisitColor.WHITE:
+                self.collect_back_edges(following, adjacency, colors, pairs)
+        colors[node_id] = VisitColor.BLACK
+
+    def repair_cycles(self) -> CycleRepair:
+        """Return the graph without its cycle-closing edges (paper App. B.6).
+
+        Every edge, of any relation, whose endpoints form a back edge of
+        `cycle_closing_pairs` is removed.
+
+        Returns:
+            The acyclic graph and the removed edges; the graph is a copy of
+            the input when it is already acyclic.
+        """
+        pairs = self.cycle_closing_pairs()
+        if not pairs:
+            return CycleRepair(graph=self.graph.model_copy())
+        kept: list[Edge] = []
+        removed: list[Edge] = []
+        for edge in self.graph.edges:
+            (removed if (edge.src, edge.dst) in pairs else kept).append(edge)
+        logger.info(
+            "graph_cycle_repaired",
+            graph_id=self.graph.id,
+            removed=[f"{edge.src}->{edge.dst} ({edge.relation.value})" for edge in removed],
+        )
+        return CycleRepair(
+            graph=self.graph.model_copy(update={"edges": kept}), removed=tuple(removed)
+        )
+
     def validate(self, *, allow_cycles: bool = False) -> list[StructuralIssue]:
         """Run the structural checks; an empty list means the graph is healthy.
 
@@ -186,4 +267,4 @@ class GraphAnalyzer:
         return issues
 
 
-__all__ = ["GraphAnalyzer", "StructuralIssue", "VisitColor"]
+__all__ = ["CycleRepair", "GraphAnalyzer", "StructuralIssue", "VisitColor"]

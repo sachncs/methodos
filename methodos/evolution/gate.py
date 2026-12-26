@@ -35,6 +35,10 @@ class PreparedCandidate:
 class StructuralCheck:
     """Builds a candidate graph and diagnoses structural failures (`PrepareCandidate`).
 
+    When cycles are disallowed, cycle-closing edges are removed before
+    validation instead of rejecting the candidate (paper App. B.6); when
+    cycles are allowed, both the repair and the acyclicity check are skipped.
+
     Attributes:
         allow_cycles: Accept candidates with directed cycles.
     """
@@ -49,14 +53,17 @@ class StructuralCheck:
             edits: Proposed edits.
 
         Returns:
-            The candidate, or diagnostics when an edit does not apply or the
-            result fails `GraphAnalyzer.validate`.
+            The candidate, cycle-repaired unless cycles are allowed, or
+            diagnostics when an edit does not apply or the result fails
+            `GraphAnalyzer.validate`.
         """
         try:
             candidate = GraphEditor.apply(graph, edits)
         except ValueError as exc:
             logger.info("candidate_edit_rejected", graph_id=graph.id, reason=str(exc))
             return PreparedCandidate(graph=None, diagnostics=(f"edit_failed: {exc}",))
+        if not self.allow_cycles:
+            candidate = GraphAnalyzer(candidate).repair_cycles().graph
         issues = GraphAnalyzer(candidate).validate(allow_cycles=self.allow_cycles)
         if issues:
             logger.info(
