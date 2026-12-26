@@ -12,9 +12,10 @@ from methodos.evolution.gate import (
     AcceptanceGate,
     MeanScoreGate,
     PairedBootstrapGate,
+    PreparedCandidate,
     StructuralCheck,
 )
-from methodos.evolution.memory import RejectionMemory
+from methodos.evolution.memory import Rejection, RejectionMemory
 from methodos.evolution.refiner import Refiner, RefinerResponseParser, TraceTail
 from methodos.evolution.rollout import (
     ActionExecutor,
@@ -32,8 +33,10 @@ __all__ = [
     "MeanScoreGate",
     "NullActionExecutor",
     "PairedBootstrapGate",
+    "PreparedCandidate",
     "Refiner",
     "RefinerResponseParser",
+    "Rejection",
     "RejectionMemory",
     "RolloutBatch",
     "RolloutResult",

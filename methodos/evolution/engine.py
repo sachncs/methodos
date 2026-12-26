@@ -21,7 +21,7 @@ from methodos.adapter import Solver
 from methodos.domain.edits import Edit
 from methodos.domain.schema import ProceduralGraph
 from methodos.evolution.gate import AcceptanceGate, MeanScoreGate, StructuralCheck
-from methodos.evolution.memory import RejectionMemory
+from methodos.evolution.memory import Rejection, RejectionMemory
 from methodos.evolution.refiner import Refiner
 from methodos.evolution.rollout import (
     ActionExecutor,
@@ -215,9 +215,10 @@ class EvolutionEngine:
             graph=state.graph, traces=traces, rejected=self.rejection.snapshot()
         )
         current_score = state.validation.mean_score
-        candidate = self.structure.candidate(state.graph, edits)
+        prepared = self.structure.prepare(state.graph, edits)
+        candidate = prepared.graph
         if candidate is None:
-            self.rejection.add(edits, current_score)
+            self.rejection.add(Rejection(edits=tuple(edits), diagnostics=prepared.diagnostics))
             await self.record(
                 graph_id, round_index, RoundOutcome.REJECTED_STRUCTURAL, current_score, None, edits
             )
@@ -233,7 +234,7 @@ class EvolutionEngine:
                 edits,
             )
             return EvolutionState(graph=candidate, validation=validation)
-        self.rejection.add(edits, validation.mean_score)
+        self.rejection.add(Rejection(edits=tuple(edits), val_score=validation.mean_score))
         await self.record(
             graph_id,
             round_index,

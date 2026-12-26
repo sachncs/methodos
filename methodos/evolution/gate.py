@@ -19,8 +19,21 @@ logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PreparedCandidate:
+    """Result of `StructuralCheck.prepare`: `(G_cand, d_k)` in Algorithm 1.
+
+    Attributes:
+        graph: The candidate graph, or `None` when it failed the checks.
+        diagnostics: Why the candidate failed; empty on success.
+    """
+
+    graph: ProceduralGraph | None
+    diagnostics: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StructuralCheck:
-    """Builds a candidate graph and rejects it if it is structurally unsound.
+    """Builds a candidate graph and diagnoses structural failures (`PrepareCandidate`).
 
     Attributes:
         allow_cycles: Accept candidates with directed cycles.
@@ -28,7 +41,7 @@ class StructuralCheck:
 
     allow_cycles: bool = False
 
-    def candidate(self, graph: ProceduralGraph, edits: Sequence[Edit]) -> ProceduralGraph | None:
+    def prepare(self, graph: ProceduralGraph, edits: Sequence[Edit]) -> PreparedCandidate:
         """Apply `edits` to a copy of `graph` and validate the result.
 
         Args:
@@ -36,14 +49,14 @@ class StructuralCheck:
             edits: Proposed edits.
 
         Returns:
-            The candidate graph, or `None` if an edit does not apply or the
+            The candidate, or diagnostics when an edit does not apply or the
             result fails `GraphAnalyzer.validate`.
         """
         try:
             candidate = GraphEditor.apply(graph, edits)
         except ValueError as exc:
             logger.info("candidate_edit_rejected", graph_id=graph.id, reason=str(exc))
-            return None
+            return PreparedCandidate(graph=None, diagnostics=(f"edit_failed: {exc}",))
         issues = GraphAnalyzer(candidate).validate(allow_cycles=self.allow_cycles)
         if issues:
             logger.info(
@@ -51,8 +64,11 @@ class StructuralCheck:
                 graph_id=graph.id,
                 codes=sorted({issue.code for issue in issues}),
             )
-            return None
-        return candidate
+            return PreparedCandidate(
+                graph=None,
+                diagnostics=tuple(f"{issue.code}: {issue.message}" for issue in issues),
+            )
+        return PreparedCandidate(graph=candidate)
 
 
 @runtime_checkable
@@ -191,4 +207,10 @@ class PairedBootstrapGate:
         return accepted
 
 
-__all__ = ["AcceptanceGate", "MeanScoreGate", "PairedBootstrapGate", "StructuralCheck"]
+__all__ = [
+    "AcceptanceGate",
+    "MeanScoreGate",
+    "PairedBootstrapGate",
+    "PreparedCandidate",
+    "StructuralCheck",
+]

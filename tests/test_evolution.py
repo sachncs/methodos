@@ -22,6 +22,7 @@ from methodos.evolution import (
     PairedBootstrapGate,
     Refiner,
     RefinerResponseParser,
+    Rejection,
     RejectionMemory,
     RolloutBatch,
     RolloutResult,
@@ -285,6 +286,10 @@ class TestRefinerResponseParser:
         raw = '```json\n[{"kind": "add_node", "node": {"id": "v"}}]\n```'
         assert len(RefinerResponseParser().parse(raw)) == 1
 
+    def test_unterminated_fence_is_stripped(self) -> None:
+        raw = '```json\n[{"kind": "delete_node", "node_id": "a"}]'
+        assert [edit.kind for edit in RefinerResponseParser().parse(raw)] == ["delete_node"]
+
     def test_fence_without_newline_is_not_json(self) -> None:
         assert RefinerResponseParser().parse("```[]```") == []
 
@@ -367,14 +372,24 @@ class TestRefiner:
 
     async def test_prompt_includes_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        rejected = [(EditAddNode(node=Node(id="rej")), 0.3)]
+        rejected = [
+            Rejection(
+                edits=(EditAddNode(node=Node(id="rej")), EditDeleteNode(node_id="gone")),
+                val_score=0.3,
+            ),
+            Rejection(
+                edits=(EditAddNode(node=Node(id="loose")),),
+                diagnostics=("unreachable_from_terminal: node 'loose' cannot reach any terminal",),
+            ),
+        ]
         await Refiner(llm=llm).propose(
             graph=SampleGraphs.three_node(), traces=[], rejected=rejected
         )
         user_prompt = llm.calls[0]["user"]
-        assert "REJECTED" in user_prompt
-        assert "rej" in user_prompt
-        assert "val_score=0.300" in user_prompt
+        assert "REJECTED (val_score=0.300)" in user_prompt
+        assert '"node_id": "gone"' in user_prompt
+        assert "REJECTED (structural: unreachable_from_terminal" in user_prompt
+        assert '"id": "loose"' in user_prompt
 
     async def test_prompt_marks_empty_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
@@ -393,7 +408,7 @@ class TestRefiner:
 
 
 class TestStructuralCheck:
-    """`StructuralCheck.candidate` builds and checks candidates."""
+    """`StructuralCheck.prepare` builds and diagnoses candidates."""
 
     @pytest.fixture
     def attribute(self) -> Attribute:
@@ -401,7 +416,7 @@ class TestStructuralCheck:
 
     def test_returns_new_graph_on_success(self, attribute: Attribute) -> None:
         graph = SampleGraphs.three_node()
-        candidate = StructuralCheck().candidate(
+        candidate = StructuralCheck().prepare(
             graph,
             [
                 EditAddNode(node=Node(id="verify", description="verify answer")),
@@ -412,30 +427,35 @@ class TestStructuralCheck:
                 ),
             ],
         )
-        assert candidate is not None
-        assert "verify" in candidate.nodes
+        assert candidate.diagnostics == ()
+        assert candidate.graph is not None
+        assert "verify" in candidate.graph.nodes
         assert "verify" not in graph.nodes
 
     def test_returns_none_on_malformed_edit(self) -> None:
-        candidate = StructuralCheck().candidate(
+        candidate = StructuralCheck().prepare(
             SampleGraphs.three_node(), [EditAddNode(node=Node(id="search"))]
         )
-        assert candidate is None
+        assert candidate.graph is None
+        assert candidate.diagnostics == ("edit_failed: node 'search' already exists",)
 
     def test_returns_none_on_introducing_cycle_when_disallowed(self, attribute: Attribute) -> None:
         cycle_edit = EditAddEdge(
             edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
         )
-        candidate = StructuralCheck(allow_cycles=False).candidate(
+        candidate = StructuralCheck(allow_cycles=False).prepare(
             SampleGraphs.three_node(), [cycle_edit]
         )
-        assert candidate is None
+        assert candidate.graph is None
 
     def test_returns_none_on_unreachable_node(self) -> None:
-        candidate = StructuralCheck().candidate(
+        candidate = StructuralCheck().prepare(
             SampleGraphs.three_node(), [EditAddNode(node=Node(id="x"))]
         )
-        assert candidate is None
+        assert candidate.graph is None
+        assert candidate.diagnostics == (
+            "unreachable_from_terminal: node 'x' cannot reach any terminal",
+        )
 
     def test_allows_cycles_when_enabled(self, attribute: Attribute) -> None:
         graph = ProceduralGraph(
@@ -447,10 +467,8 @@ class TestStructuralCheck:
             ],
             terminal_ids={"a", "b"},
         )
-        candidate = StructuralCheck(allow_cycles=True).candidate(
-            graph, [EditDeleteNode(node_id="a")]
-        )
-        assert candidate is not None
+        candidate = StructuralCheck(allow_cycles=True).prepare(graph, [EditDeleteNode(node_id="a")])
+        assert candidate.graph is not None
 
 
 class TestMeanScoreGate:
@@ -547,31 +565,51 @@ class TestRejectionMemory:
 
     def test_empty_add_does_nothing(self) -> None:
         memory = RejectionMemory(max_size=10)
-        memory.add([], 0.5)
+        memory.add(Rejection(edits=(), val_score=0.5))
         assert len(memory) == 0
 
-    def test_records_marker(self) -> None:
+    def test_records_every_edit_and_score(self) -> None:
         memory = RejectionMemory(max_size=10)
-        memory.add([EditAddNode(node=Node(id="x")), EditDeleteNode(node_id="y")], 0.3)
-        snapshot = memory.snapshot()
-        assert len(snapshot) == 1
-        edit, score = snapshot[0]
-        assert isinstance(edit, EditAddNode)
-        assert edit.node.id == "x"
-        assert score == 0.3
+        edits = (EditAddNode(node=Node(id="x")), EditDeleteNode(node_id="y"))
+        memory.add(Rejection(edits=edits, val_score=0.3))
+        assert memory.snapshot() == [Rejection(edits=edits, val_score=0.3)]
+
+    def test_records_structural_diagnostics(self) -> None:
+        memory = RejectionMemory(max_size=10)
+        rejection = Rejection(edits=(EditDeleteNode(node_id="y"),), diagnostics=("cycle",))
+        memory.add(rejection)
+        (stored,) = memory.snapshot()
+        assert stored.val_score is None
+        assert stored.diagnostics == ("cycle",)
 
     def test_evicts_oldest_at_capacity(self) -> None:
         memory = RejectionMemory(max_size=2)
         for node_id, score in (("a", 0.1), ("b", 0.2), ("c", 0.3)):
-            memory.add([EditAddNode(node=Node(id=node_id))], score)
-        kept = [edit for edit, _ in memory.snapshot()]
-        assert [edit.node.id for edit in kept if isinstance(edit, EditAddNode)] == ["b", "c"]
+            memory.add(Rejection(edits=(EditAddNode(node=Node(id=node_id)),), val_score=score))
+        assert [rejection.val_score for rejection in memory.snapshot()] == [0.2, 0.3]
 
     def test_snapshot_is_a_copy(self) -> None:
         memory = RejectionMemory(max_size=10)
-        memory.add([EditAddNode(node=Node(id="a"))], 0.0)
+        memory.add(Rejection(edits=(EditAddNode(node=Node(id="a")),), val_score=0.0))
         memory.snapshot().clear()
         assert len(memory) == 1
+
+
+class TestRejection:
+    """`Rejection.render` serializes rejections for the refiner."""
+
+    def test_renders_score_and_all_edits(self) -> None:
+        rejection = Rejection(
+            edits=(EditAddNode(node=Node(id="a")), EditDeleteNode(node_id="b")), val_score=0.25
+        )
+        assert rejection.render() == (
+            'REJECTED (val_score=0.250): [{"kind": "add_node", "node": {"id": "a", '
+            '"description": ""}}, {"kind": "delete_node", "node_id": "b"}]'
+        )
+
+    def test_renders_structural_diagnostics(self) -> None:
+        rejection = Rejection(edits=(EditDeleteNode(node_id="b"),), diagnostics=("x: 1", "y: 2"))
+        assert rejection.render().startswith("REJECTED (structural: x: 1; y: 2): ")
 
 
 class TestTrainingStrides:
@@ -703,7 +741,9 @@ class TestEvolutionEngineRun:
         engine = self.engine(RefinerScriptLLM(EditPayloads.duplicate_node()), repo)
         result = await engine.run(await self.seeded(repo))
         assert set(result.nodes) == {"start", "search", "answer"}
-        assert len(engine.rejection) == 1
+        (rejection,) = engine.rejection.snapshot()
+        assert rejection.val_score is None
+        assert rejection.diagnostics == ("edit_failed: node 'search' already exists",)
         event = repo.evolution_events[0]
         assert event.outcome == RoundOutcome.REJECTED_STRUCTURAL.value
         assert event.candidate_score is None
@@ -762,4 +802,6 @@ class TestEvolutionEngineRun:
         assert "verify" not in result.nodes
         assert repo.evolution_events[0].outcome == "rejected_score"
         assert repo.evolution_events[0].candidate_score == 0.0
-        assert len(engine.rejection) == 1
+        (rejection,) = engine.rejection.snapshot()
+        assert rejection.val_score == 0.0
+        assert [edit.kind for edit in rejection.edits] == ["add_node", "add_edge", "add_edge"]

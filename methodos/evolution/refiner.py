@@ -13,6 +13,7 @@ from pydantic import TypeAdapter, ValidationError
 from methodos.domain.edits import Edit
 from methodos.domain.schema import ProceduralGraph
 from methodos.domain.text import TokenTail
+from methodos.evolution.memory import Rejection
 from methodos.llm import LLMClient
 from methodos.storage import Trajectory
 
@@ -151,24 +152,20 @@ Return ONLY the JSON array. No prose, no markdown fences.
         self,
         graph: ProceduralGraph,
         traces: Sequence[Trajectory],
-        rejected: Sequence[tuple[Edit, float]],
+        rejected: Sequence[Rejection],
     ) -> str:
         """Return the refiner's user message.
 
         Args:
             graph: Current graph.
             traces: Diagnostic trajectories, oldest first.
-            rejected: Rejection memory as `(edit, validation score)` pairs.
+            rejected: Rejection memory, oldest first.
 
         Returns:
             The graph JSON, the trace tail, the rejection history and the ask.
         """
         rejected_text = (
-            "\n".join(
-                f"REJECTED: {edit.model_dump_json()} (val_score={val_score:.3f})"
-                for edit, val_score in rejected
-            )
-            or "(no rejected edits yet)"
+            "\n".join(rejection.render() for rejection in rejected) or "(no rejected edits yet)"
         )
         tail_text = TraceTail(max_tokens=self.context_tokens).render(traces)
         return (
@@ -185,14 +182,14 @@ Return ONLY the JSON array. No prose, no markdown fences.
         *,
         graph: ProceduralGraph,
         traces: Sequence[Trajectory],
-        rejected: Sequence[tuple[Edit, float]],
+        rejected: Sequence[Rejection],
     ) -> list[Edit]:
         """Return the edits the LLM proposes for `graph`.
 
         Args:
             graph: Current graph.
             traces: Diagnostic trajectories, oldest first.
-            rejected: Rejection memory as `(edit, validation score)` pairs.
+            rejected: Rejection memory, oldest first.
 
         Returns:
             The valid proposed edits; empty if the reply is unusable.
