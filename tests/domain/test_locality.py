@@ -44,7 +44,7 @@ class TestNeighborhoodExtractor:
         graph = GraphFactory.graph("abcd", [("a", "b"), ("b", "c"), ("c", "d")], {"d"})
         sub = NeighborhoodExtractor().extract(graph, "a")
         assert set(sub.nodes) == {"a", "b", "c"}
-        assert sub.id == "g::sub::a::h2"
+        assert sub.id == "g"
 
     def test_bfs_does_not_revisit(self) -> None:
         graph = GraphFactory.graph("abc", [("a", "b"), ("a", "c"), ("b", "c")], {"c"})
@@ -61,13 +61,24 @@ class TestNeighborhoodExtractor:
         graph = GraphFactory.graph("ab", [("a", "b")], {"b"})
         sub = NeighborhoodExtractor(hops=2).extract(graph, "missing")
         assert set(sub.nodes) == {"a", "b"}
-        assert sub.id == "g::full_fallback"
+        assert sub.id == "g"
         assert sub.metadata == {
             "parent_graph": "g",
             "root_node": "missing",
             "hops": 2,
             "fallback": "full_graph",
         }
+
+    def test_maximum_length_ids_fit_the_subgraph_id(self) -> None:
+        graph_id, node_id = "g" * 128, "n" * 128
+        graph = ProceduralGraph(id=graph_id, nodes={node_id: Node(id=node_id)})
+        sub = NeighborhoodExtractor(hops=1).extract(graph, node_id)
+        assert sub.id == graph_id
+        assert sub.metadata == {"parent_graph": graph_id, "root_node": node_id, "hops": 1}
+
+    def test_maximum_length_graph_id_fits_the_fallback_id(self) -> None:
+        graph = GraphFactory.graph("a", terminals={"a"}, graph_id="g" * 128)
+        assert NeighborhoodExtractor(hops=1).extract(graph, "missing").id == "g" * 128
 
     def test_negative_hops_rejected(self) -> None:
         with pytest.raises(ValueError, match="hops must be non-negative"):

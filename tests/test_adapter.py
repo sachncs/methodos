@@ -412,4 +412,5 @@ class TestPGAdapterLocate:
             solver=StaticSolver(), graph=SampleGraphs.three_node(), llm=llm, guidance_hops=0
         )
         await adapter.step(query="q", trajectory=[("answer", "done")])
-        assert "# Subgraph: test::sub::answer::h0" in llm.calls[0]["user"]
+        user = llm.calls[0]["user"]
+        assert "# Subgraph: test\n# Nodes (1):\n  - answer:" in user

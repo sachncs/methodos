@@ -67,12 +67,14 @@ class NeighborhoodExtractor:
             node_id: Root of the neighbourhood.
 
         Returns:
-            The neighbourhood as a new graph whose metadata names the parent.
+            The neighbourhood as a new graph. It keeps the parent's id, so it
+            always satisfies the id length limit; its metadata records the
+            parent graph, the root node and the hop count.
         """
         if node_id not in graph.nodes:
             logger.debug("neighborhood_fallback_full_graph", graph_id=graph.id, node_id=node_id)
             return ProceduralGraph(
-                id=f"{graph.id}::full_fallback",
+                id=graph.id,
                 nodes=dict(graph.nodes),
                 edges=list(graph.edges),
                 terminal_ids=set(graph.terminal_ids),
@@ -85,7 +87,7 @@ class NeighborhoodExtractor:
             )
         visited = self.reachable(graph, node_id)
         return ProceduralGraph(
-            id=f"{graph.id}::sub::{node_id}::h{self.hops}",
+            id=graph.id,
             nodes={key: graph.nodes[key] for key in visited},
             edges=[edge for edge in graph.edges if edge.src in visited and edge.dst in visited],
             terminal_ids=graph.terminal_ids & visited,
