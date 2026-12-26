@@ -8,9 +8,10 @@ import pytest
 
 from methodos.evolution import MeanScoreGate, PairedBootstrapGate
 from scripts.gate_simulation import GateSimulation
+from tests.support.base import MethodosTestCase
 
 
-class TestGateSimulation:
+class TestGateSimulation(MethodosTestCase):
     """False-acceptance rates of the acceptance gates on no-op candidates."""
 
     def test_mean_score_gate_accepts_about_half_of_no_op_rounds(self) -> None:

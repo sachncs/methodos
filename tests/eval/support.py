@@ -13,6 +13,7 @@ from eval.hotpotqa.records import GitState, RunManifest, RunMode, RunRecord
 from eval.hotpotqa.scoring import EvalResult
 from eval.hotpotqa.tasks import HotpotQADataset
 from methodos.guidance import GuidancePrompt
+from tests.support.base import MethodosTestCase
 
 
 class FixtureLLM:
@@ -63,7 +64,7 @@ class FixtureLLM:
         return f"Answer: {self.baseline.get(question, 'unknown')}"
 
 
-class EvalTestCase:
+class EvalTestCase(MethodosTestCase):
     """Base class with fixtures shared by the harness tests."""
 
     FIXTURE_DIR: ClassVar[Path] = Path(__file__).resolve().parent / "fixtures"

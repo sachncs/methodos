@@ -16,6 +16,7 @@ from eval.hotpotqa.scoring import AnswerScorer, EvalResult
 from eval.hotpotqa.solver import EchoSearch
 from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQADataset, HotpotQATask
 from methodos.domain.schema import Node, ProceduralGraph
+from tests.support.base import MethodosTestCase
 
 
 class RecordingImport:
@@ -203,7 +204,7 @@ class TestEchoSearch:
         assert await EchoSearch()("paris") == "(no results for: paris)"
 
 
-class TestHotpotQAEvaluation:
+class TestHotpotQAEvaluation(MethodosTestCase):
     def test_from_argv_parses_cli_arguments(self) -> None:
         evaluation = HotpotQAEvaluation.from_argv(
             ["--graph-id", "g", "--n", "3", "--seed", "7", "--model", "m", "--results-dir", "out"]
