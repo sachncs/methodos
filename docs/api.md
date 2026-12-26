@@ -318,6 +318,9 @@ Circuit breakers that shed provider calls after repeated failures.
 
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
+| `BreakerDecision` | dataclass | `(*, allowed: bool, state: BreakerState, half_opened: bool = False)` | Outcome of asking a circuit whether one request may proceed. |
+| `BreakerPolicy` | dataclass | `(*, failure_threshold: int = 5, recovery_seconds: float = 30.0)` | The closed, open and half-open transitions every breaker shares. |
+| `BreakerState` | dataclass | `(*, failure_count: int = 0, opened_at: float \| None = None, probe_until: float \| None = None)` | Stored state of one circuit, whatever backend holds it. |
 | `CircuitBreaker` | protocol | `allow_request_async(), record_success_async(), record_failure_async()` | Contract every circuit breaker satisfies. |
 | `InMemoryCircuitBreaker` | class | `(*, failure_threshold: int = 5, recovery_seconds: float = 30.0)` | Small process-local circuit breaker for one upstream provider. |
 | `PostgresCircuitBreaker` | class | `(*, dsn: str, key: str, failure_threshold: int = 5, recovery_seconds: float = 30.0, min_size: int = 1, max_size: int = 10)` | Postgres-backed circuit breaker for horizontally scaled workers. |

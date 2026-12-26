@@ -32,6 +32,7 @@ from methodos.llm import (
     TokenLimits,
     TokenPricing,
 )
+from methodos.llm.breaker import BreakerDecision, BreakerPolicy, BreakerState
 from methodos.llm.client import CompletionUsage
 
 
@@ -564,6 +565,15 @@ class TestCircuitBreaker:
         with pytest.raises(ValueError, match="recovery_seconds"):
             InMemoryCircuitBreaker(recovery_seconds=0)
 
+    async def test_half_open_admits_a_single_probe(self) -> None:
+        breaker = InMemoryCircuitBreaker(failure_threshold=1, recovery_seconds=5.0)
+        await breaker.record_failure_async()
+        breaker.opened_at = time.monotonic() - 6.0
+        results = await asyncio.gather(*(breaker.allow_request_async() for _ in range(8)))
+        assert results.count(True) == 1
+        breaker.probe_until = time.monotonic() - 1.0
+        assert await breaker.allow_request_async(), "an abandoned probe lease expires"
+
     def test_implementations_satisfy_the_protocol(self, tmp_path: Path) -> None:
         assert isinstance(InMemoryCircuitBreaker(), CircuitBreaker)
         assert isinstance(RecordingBreaker(), CircuitBreaker)
@@ -571,6 +581,33 @@ class TestCircuitBreaker:
             SQLiteCircuitBreaker(database_path=tmp_path / "circuit.db", key="k"),
             CircuitBreaker,
         )
+
+
+class TestBreakerPolicy:
+    def test_rejects_invalid_configuration(self) -> None:
+        with pytest.raises(ValueError, match="failure_threshold"):
+            BreakerPolicy(failure_threshold=0)
+        with pytest.raises(ValueError, match="recovery_seconds"):
+            BreakerPolicy(recovery_seconds=0)
+
+    def test_transitions(self) -> None:
+        policy = BreakerPolicy(failure_threshold=2, recovery_seconds=10.0)
+        closed = BreakerState()
+        assert policy.admit(closed, 0.0) == BreakerDecision(allowed=True, state=closed)
+        once = policy.after_failure(closed, 1.0)
+        assert once == BreakerState(failure_count=1)
+        opened = policy.after_failure(once, 2.0)
+        assert opened == BreakerState(failure_count=2, opened_at=2.0)
+        assert not policy.admit(opened, 11.9).allowed
+        probe = policy.admit(opened, 12.0)
+        assert probe == BreakerDecision(
+            allowed=True,
+            state=BreakerState(failure_count=2, opened_at=2.0, probe_until=22.0),
+            half_opened=True,
+        )
+        assert not policy.admit(probe.state, 21.9).allowed
+        assert policy.admit(probe.state, 22.0).half_opened
+        assert policy.after_success() == closed
 
 
 class TestSQLiteCircuitBreaker:

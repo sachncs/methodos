@@ -8,15 +8,20 @@ breakers the same way.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import structlog
 
 from methodos.storage.backends import PostgresPool, SqliteDatabase
 
 __all__ = [
+    "BreakerDecision",
+    "BreakerPolicy",
+    "BreakerState",
     "CircuitBreaker",
     "InMemoryCircuitBreaker",
     "PostgresCircuitBreaker",
@@ -47,13 +52,124 @@ class CircuitBreaker(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BreakerState:
+    """Stored state of one circuit, whatever backend holds it.
+
+    Attributes:
+        failure_count: Consecutive failures since the last success.
+        opened_at: When the circuit opened, or `None` while it is closed.
+        probe_until: When the outstanding half-open probe lease expires, or
+            `None` when no probe is in flight.
+    """
+
+    failure_count: int = 0
+    opened_at: float | None = None
+    probe_until: float | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BreakerDecision:
+    """Outcome of asking a circuit whether one request may proceed.
+
+    Attributes:
+        allowed: Whether the request may proceed.
+        state: The state to store after the decision.
+        half_opened: Whether the decision granted a new half-open probe lease.
+    """
+
+    allowed: bool
+    state: BreakerState
+    half_opened: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BreakerPolicy:
+    """The closed, open and half-open transitions every breaker shares.
+
+    A closed circuit admits every request. After `failure_threshold`
+    consecutive failures it opens and sheds requests for `recovery_seconds`.
+    The first request after that window takes a probe lease that lasts
+    another `recovery_seconds`; every other request is shed until the probe
+    records a result or its lease expires.
+
+    Attributes:
+        failure_threshold: Consecutive failures that open the circuit.
+        recovery_seconds: Seconds the circuit stays open before a probe, and
+            the length of a probe lease.
+    """
+
+    failure_threshold: int = 5
+    recovery_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        """Validate positive thresholds.
+
+        Raises:
+            ValueError: If a value is not positive.
+        """
+        if self.failure_threshold <= 0:
+            raise ValueError("failure_threshold must be positive")
+        if self.recovery_seconds <= 0:
+            raise ValueError("recovery_seconds must be positive")
+
+    def admit(self, state: BreakerState, now: float) -> BreakerDecision:
+        """Decide whether a request may proceed at `now`.
+
+        Args:
+            state: The circuit's current state.
+            now: The current time on the backend's clock.
+
+        Returns:
+            The decision and the state to store.
+        """
+        if state.opened_at is None:
+            return BreakerDecision(allowed=True, state=state)
+        recovering = now - state.opened_at < self.recovery_seconds
+        probing = state.probe_until is not None and now < state.probe_until
+        if recovering or probing:
+            return BreakerDecision(allowed=False, state=state)
+        leased = replace(state, probe_until=now + self.recovery_seconds)
+        return BreakerDecision(allowed=True, state=leased, half_opened=True)
+
+    def after_failure(self, state: BreakerState, now: float) -> BreakerState:
+        """Return the state after one failed provider call.
+
+        Args:
+            state: The circuit's current state.
+            now: The current time on the backend's clock.
+
+        Returns:
+            The state with one more failure, open at the threshold.
+        """
+        failures = state.failure_count + 1
+        opened_at = now if failures >= self.failure_threshold else None
+        return BreakerState(failure_count=failures, opened_at=opened_at)
+
+    @staticmethod
+    def after_success() -> BreakerState:
+        """Return the closed, reset state after a successful provider call.
+
+        Returns:
+            A closed state with no failures.
+        """
+        return BreakerState()
+
+
 class InMemoryCircuitBreaker:
     """Small process-local circuit breaker for one upstream provider.
 
     The breaker is deliberately dependency-free. Deployments with multiple
     workers should use :class:`SQLiteCircuitBreaker` or
     :class:`PostgresCircuitBreaker`; this local guard still prevents one worker
-    from retrying a failing provider indefinitely.
+    from retrying a failing provider indefinitely. Like the durable breakers
+    it admits a single half-open probe at a time.
+
+    Attributes:
+        policy: The shared state transitions and thresholds.
+        failure_count: Consecutive failures since the last success.
+        opened_at: Monotonic time the circuit opened, or `None` while closed.
+        probe_until: Monotonic expiry of the outstanding probe lease, if any.
     """
 
     def __init__(
@@ -71,28 +187,43 @@ class InMemoryCircuitBreaker:
         Raises:
             ValueError: If a value is not positive.
         """
-        if failure_threshold <= 0:
-            raise ValueError("failure_threshold must be positive")
-        if recovery_seconds <= 0:
-            raise ValueError("recovery_seconds must be positive")
-        self.failure_threshold = failure_threshold
-        self.recovery_seconds = recovery_seconds
+        self.policy = BreakerPolicy(
+            failure_threshold=failure_threshold, recovery_seconds=recovery_seconds
+        )
         self.failure_count = 0
         self.opened_at: float | None = None
+        self.probe_until: float | None = None
+
+    @property
+    def state(self) -> BreakerState:
+        """Return the breaker's current state."""
+        return BreakerState(
+            failure_count=self.failure_count,
+            opened_at=self.opened_at,
+            probe_until=self.probe_until,
+        )
+
+    def store(self, state: BreakerState) -> None:
+        """Replace the breaker's current state.
+
+        Args:
+            state: The state to keep.
+        """
+        self.failure_count = state.failure_count
+        self.opened_at = state.opened_at
+        self.probe_until = state.probe_until
 
     async def allow_request_async(self) -> bool:
-        """Allow a normal or one half-open probe request.
+        """Allow a normal request or one half-open probe.
 
         Returns:
             True when the call may proceed.
         """
-        if self.opened_at is None:
-            return True
-        if time.monotonic() - self.opened_at >= self.recovery_seconds:
-            self.opened_at = None
+        decision = self.policy.admit(self.state, time.monotonic())
+        self.store(decision.state)
+        if decision.half_opened:
             logger.info("circuit_breaker_half_opened", backend="memory")
-            return True
-        return False
+        return decision.allowed
 
     async def record_success_async(self) -> None:
         """Close the circuit and clear consecutive failures."""
@@ -100,19 +231,18 @@ class InMemoryCircuitBreaker:
             logger.info(
                 "circuit_breaker_closed", backend="memory", failure_count=self.failure_count
             )
-        self.failure_count = 0
-        self.opened_at = None
+        self.store(self.policy.after_success())
 
     async def record_failure_async(self) -> None:
         """Count a failed upstream call and open at the threshold."""
-        self.failure_count += 1
-        if self.failure_count >= self.failure_threshold:
-            self.opened_at = time.monotonic()
+        state = self.policy.after_failure(self.state, time.monotonic())
+        self.store(state)
+        if state.opened_at is not None:
             logger.warning(
                 "circuit_breaker_opened",
                 backend="memory",
-                failure_count=self.failure_count,
-                failure_threshold=self.failure_threshold,
+                failure_count=state.failure_count,
+                failure_threshold=self.policy.failure_threshold,
             )
 
 
@@ -140,15 +270,12 @@ class SQLiteCircuitBreaker:
         """
         if not key:
             raise ValueError("key must not be empty")
-        if failure_threshold <= 0:
-            raise ValueError("failure_threshold must be positive")
-        if recovery_seconds <= 0:
-            raise ValueError("recovery_seconds must be positive")
+        self.policy = BreakerPolicy(
+            failure_threshold=failure_threshold, recovery_seconds=recovery_seconds
+        )
         self.database_path = Path(database_path)
         self.database = SqliteDatabase(self.database_path)
         self.key = key
-        self.failure_threshold = failure_threshold
-        self.recovery_seconds = recovery_seconds
         self.ensure_schema()
 
     def ensure_schema(self) -> None:
@@ -177,83 +304,79 @@ class SQLiteCircuitBreaker:
         """Increment failures and open the circuit at the threshold."""
         await asyncio.to_thread(self.record_failure_blocking)
 
+    def load(self, connection: sqlite3.Connection) -> BreakerState | None:
+        """Read the stored state inside the caller's transaction.
+
+        Args:
+            connection: Connection holding an open write transaction.
+
+        Returns:
+            The stored state, or `None` when the key has no row yet.
+        """
+        row = connection.execute(
+            "SELECT failure_count, opened_at, probe_until FROM circuit_breakers WHERE key = ?",
+            (self.key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return BreakerState(failure_count=int(row[0]), opened_at=row[1], probe_until=row[2])
+
+    def save(self, connection: sqlite3.Connection, state: BreakerState) -> None:
+        """Write `state` inside the caller's transaction.
+
+        Args:
+            connection: Connection holding an open write transaction.
+            state: The state to store.
+        """
+        connection.execute(
+            "INSERT INTO circuit_breakers (key, failure_count, opened_at, probe_until) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+            "failure_count = excluded.failure_count, opened_at = excluded.opened_at, "
+            "probe_until = excluded.probe_until",
+            (self.key, state.failure_count, state.opened_at, state.probe_until),
+        )
+
     def allow_request_blocking(self) -> bool:
         """Run the allow-request transaction on the calling thread.
 
         Returns:
             True when the call may proceed.
         """
-        now = time.time()
         with self.database.transaction() as connection:
-            row = connection.execute(
-                "SELECT failure_count, opened_at, probe_until FROM circuit_breakers WHERE key = ?",
-                (self.key,),
-            ).fetchone()
-            if row is None:
-                connection.execute(
-                    "INSERT INTO circuit_breakers "
-                    "(key, failure_count, opened_at, probe_until) VALUES (?, 0, NULL, NULL)",
-                    (self.key,),
-                )
-                allowed = True
-            elif row[1] is None:
-                allowed = True
-            elif now - float(row[1]) < self.recovery_seconds or (
-                row[2] is not None and now < float(row[2])
-            ):
-                allowed = False
-            else:
-                connection.execute(
-                    "UPDATE circuit_breakers SET probe_until = ? WHERE key = ?",
-                    (now + self.recovery_seconds, self.key),
-                )
-                logger.info("circuit_breaker_half_opened", backend="sqlite", key=self.key)
-                allowed = True
-            return allowed
+            stored = self.load(connection)
+            current = stored or BreakerState()
+            decision = self.policy.admit(current, time.time())
+            if stored is None or decision.state != current:
+                self.save(connection, decision.state)
+        if decision.half_opened:
+            logger.info("circuit_breaker_half_opened", backend="sqlite", key=self.key)
+        return decision.allowed
 
     def record_success_blocking(self) -> None:
         """Persist a closed, reset circuit on the calling thread."""
         with self.database.transaction() as connection:
-            previous = connection.execute(
-                "SELECT failure_count, opened_at FROM circuit_breakers WHERE key = ?",
-                (self.key,),
-            ).fetchone()
-            connection.execute(
-                "INSERT INTO circuit_breakers (key, failure_count, opened_at, probe_until) "
-                "VALUES (?, 0, NULL, NULL) ON CONFLICT(key) DO UPDATE SET "
-                "failure_count = excluded.failure_count, opened_at = excluded.opened_at, "
-                "probe_until = excluded.probe_until",
-                (self.key,),
-            )
-        if previous is not None and (previous[0] or previous[1] is not None):
+            previous = self.load(connection)
+            self.save(connection, self.policy.after_success())
+        if previous is not None and (previous.failure_count or previous.opened_at is not None):
             logger.info(
-                "circuit_breaker_closed", backend="sqlite", key=self.key, failure_count=previous[0]
+                "circuit_breaker_closed",
+                backend="sqlite",
+                key=self.key,
+                failure_count=previous.failure_count,
             )
 
     def record_failure_blocking(self) -> None:
         """Run the record-failure transaction on the calling thread."""
-        now = time.time()
         with self.database.transaction() as connection:
-            row = connection.execute(
-                "SELECT failure_count FROM circuit_breakers WHERE key = ?",
-                (self.key,),
-            ).fetchone()
-            failures = (0 if row is None else int(row[0])) + 1
-            opened_at = now if failures >= self.failure_threshold else None
-            connection.execute(
-                "INSERT INTO circuit_breakers "
-                "(key, failure_count, opened_at, probe_until) VALUES (?, ?, ?, NULL) "
-                "ON CONFLICT(key) DO UPDATE SET failure_count = excluded.failure_count, "
-                "opened_at = excluded.opened_at, probe_until = NULL",
-                (self.key, failures, opened_at),
-            )
-        if opened_at is not None:
+            state = self.policy.after_failure(self.load(connection) or BreakerState(), time.time())
+            self.save(connection, state)
+        if state.opened_at is not None:
             logger.warning(
                 "circuit_breaker_opened",
                 backend="sqlite",
                 key=self.key,
-                failure_count=failures,
-                failure_threshold=self.failure_threshold,
+                failure_count=state.failure_count,
+                failure_threshold=self.policy.failure_threshold,
             )
 
 
@@ -286,10 +409,9 @@ class PostgresCircuitBreaker:
         """
         if not key:
             raise ValueError("key must not be empty")
-        if failure_threshold <= 0:
-            raise ValueError("failure_threshold must be positive")
-        if recovery_seconds <= 0:
-            raise ValueError("recovery_seconds must be positive")
+        self.policy = BreakerPolicy(
+            failure_threshold=failure_threshold, recovery_seconds=recovery_seconds
+        )
         self.postgres = PostgresPool(
             dsn=dsn,
             min_size=min_size,
@@ -301,12 +423,49 @@ class PostgresCircuitBreaker:
             ),
         )
         self.key = key
-        self.failure_threshold = failure_threshold
-        self.recovery_seconds = recovery_seconds
 
     async def close(self) -> None:
         """Close the optional connection pool."""
         await self.postgres.close()
+
+    async def load(self, connection: Any) -> BreakerState | None:
+        """Lock and read the stored state inside the caller's transaction.
+
+        Args:
+            connection: asyncpg connection holding an open transaction.
+
+        Returns:
+            The stored state, or `None` when the key has no row yet.
+        """
+        row = await connection.fetchrow(
+            "SELECT failure_count, opened_at, probe_until "
+            "FROM methodos_circuit_breakers WHERE key = $1 FOR UPDATE",
+            self.key,
+        )
+        if row is None:
+            return None
+        return BreakerState(
+            failure_count=int(row["failure_count"]),
+            opened_at=row["opened_at"],
+            probe_until=row["probe_until"],
+        )
+
+    async def save(self, connection: Any, state: BreakerState) -> None:
+        """Write `state` inside the caller's transaction.
+
+        Args:
+            connection: asyncpg connection holding an open transaction.
+            state: The state to store.
+        """
+        await connection.execute(
+            "INSERT INTO methodos_circuit_breakers (key, failure_count, opened_at, probe_until) "
+            "VALUES ($1, $2, $3, $4) ON CONFLICT (key) DO UPDATE SET "
+            "failure_count = $2, opened_at = $3, probe_until = $4",
+            self.key,
+            state.failure_count,
+            state.opened_at,
+            state.probe_until,
+        )
 
     async def allow_request_async(self) -> bool:
         """Atomically allow a request or one half-open probe.
@@ -315,84 +474,42 @@ class PostgresCircuitBreaker:
             True when the call may proceed.
         """
         pool = await self.postgres.open()
-        now = time.time()
         async with pool.acquire() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                "SELECT failure_count, opened_at, probe_until "
-                "FROM methodos_circuit_breakers WHERE key = $1 FOR UPDATE",
-                self.key,
-            )
-            if row is None:
-                await connection.execute(
-                    "INSERT INTO methodos_circuit_breakers "
-                    "(key, failure_count, opened_at, probe_until) VALUES ($1, 0, NULL, NULL)",
-                    self.key,
-                )
-                return True
-            if row["opened_at"] is None:
-                return True
-            if now - float(row["opened_at"]) < self.recovery_seconds:
-                return False
-            if row["probe_until"] is not None and now < float(row["probe_until"]):
-                return False
-            await connection.execute(
-                "UPDATE methodos_circuit_breakers SET probe_until = $1 WHERE key = $2",
-                now + self.recovery_seconds,
-                self.key,
-            )
-        logger.info("circuit_breaker_half_opened", backend="postgres", key=self.key)
-        return True
+            stored = await self.load(connection)
+            current = stored or BreakerState()
+            decision = self.policy.admit(current, time.time())
+            if stored is None or decision.state != current:
+                await self.save(connection, decision.state)
+        if decision.half_opened:
+            logger.info("circuit_breaker_half_opened", backend="postgres", key=self.key)
+        return decision.allowed
 
     async def record_success_async(self) -> None:
         """Close and reset the durable circuit."""
         pool = await self.postgres.open()
         async with pool.acquire() as connection, connection.transaction():
-            previous = await connection.fetchrow(
-                "SELECT failure_count, opened_at FROM methodos_circuit_breakers "
-                "WHERE key = $1 FOR UPDATE",
-                self.key,
-            )
-            await connection.execute(
-                "INSERT INTO methodos_circuit_breakers (key, failure_count, opened_at, probe_until) "
-                "VALUES ($1, 0, NULL, NULL) ON CONFLICT (key) DO UPDATE SET "
-                "failure_count = 0, opened_at = NULL, probe_until = NULL",
-                self.key,
-            )
-        if previous is not None and (
-            previous["failure_count"] or previous["opened_at"] is not None
-        ):
+            previous = await self.load(connection)
+            await self.save(connection, self.policy.after_success())
+        if previous is not None and (previous.failure_count or previous.opened_at is not None):
             logger.info(
                 "circuit_breaker_closed",
                 backend="postgres",
                 key=self.key,
-                failure_count=previous["failure_count"],
+                failure_count=previous.failure_count,
             )
 
     async def record_failure_async(self) -> None:
         """Increment failures and open at the configured threshold."""
         pool = await self.postgres.open()
-        now = time.time()
         async with pool.acquire() as connection, connection.transaction():
-            row = await connection.fetchrow(
-                "SELECT failure_count FROM methodos_circuit_breakers WHERE key = $1 FOR UPDATE",
-                self.key,
-            )
-            failures = (0 if row is None else int(row["failure_count"])) + 1
-            opened_at = now if failures >= self.failure_threshold else None
-            await connection.execute(
-                "INSERT INTO methodos_circuit_breakers "
-                "(key, failure_count, opened_at, probe_until) VALUES ($1, $2, $3, NULL) "
-                "ON CONFLICT (key) DO UPDATE SET failure_count = $2, opened_at = $3, "
-                "probe_until = NULL",
-                self.key,
-                failures,
-                opened_at,
-            )
-        if opened_at is not None:
+            previous = await self.load(connection)
+            state = self.policy.after_failure(previous or BreakerState(), time.time())
+            await self.save(connection, state)
+        if state.opened_at is not None:
             logger.warning(
                 "circuit_breaker_opened",
                 backend="postgres",
                 key=self.key,
-                failure_count=failures,
-                failure_threshold=self.failure_threshold,
+                failure_count=state.failure_count,
+                failure_threshold=self.policy.failure_threshold,
             )

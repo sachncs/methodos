@@ -3,7 +3,8 @@
 The Postgres classes run against a real server and skip unless
 `METHODOS_POSTGRES_TEST_DSN` is set. `TestSQLiteCircuitBreaker` needs no
 server: it runs the same breaker transition script as the Postgres breaker so
-both durable implementations are held to one contract.
+both durable implementations are held to one contract. `TestInMemoryCircuitBreaker`
+holds the process-local breaker to that contract too.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from methodos.jobs import (
 from methodos.llm import (
     BudgetExceededError,
     CircuitBreaker,
+    InMemoryCircuitBreaker,
     PostgresCircuitBreaker,
     PostgresTokenBudget,
     SQLiteCircuitBreaker,
@@ -168,10 +170,11 @@ class GraphFactory:
 
 
 class BreakerScenario:
-    """Drive a durable breaker through its full state machine.
+    """Drive a breaker through its full state machine.
 
-    Both `SQLiteCircuitBreaker` and `PostgresCircuitBreaker` implement the
-    `CircuitBreaker` protocol, so one script checks both. The breaker
+    `InMemoryCircuitBreaker`, `SQLiteCircuitBreaker` and
+    `PostgresCircuitBreaker` implement the `CircuitBreaker` protocol, so one
+    script checks all three. The breaker
     must use `failure_threshold=2` and `recovery_seconds=RECOVERY_SECONDS`.
     """
 
@@ -1053,6 +1056,21 @@ class TestPostgresCircuitBreaker:
             with pytest.raises(driver.exceptions.ReadOnlySQLTransactionError):
                 await breaker.allow_request_async()
         await breaker.close()
+
+
+class TestInMemoryCircuitBreaker:
+    """`InMemoryCircuitBreaker` follows the same transitions as the durable ones."""
+
+    async def test_full_state_machine(self) -> None:
+        breaker = InMemoryCircuitBreaker(failure_threshold=2, recovery_seconds=RECOVERY_SECONDS)
+        await BreakerScenario.exercise(breaker)
+
+    async def test_concurrent_half_open_admits_a_single_probe(self) -> None:
+        breaker = InMemoryCircuitBreaker(failure_threshold=1, recovery_seconds=RECOVERY_SECONDS)
+        await breaker.record_failure_async()
+        await asyncio.sleep(RECOVERY_WAIT_SECONDS)
+        results = await asyncio.gather(*(breaker.allow_request_async() for _ in range(8)))
+        assert results.count(True) == 1
 
 
 class TestSQLiteCircuitBreaker:
