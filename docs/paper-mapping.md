@@ -41,7 +41,7 @@ Each paper section is implemented at the following location.
 | `g_t` (guidance text at step t) | return value of `generate_guidance` | `methodos/guidance.py` |
 | `s_t` (agent state at step t) | `AgentState` | `methodos/adapter.py` |
 | `q_t` (context block) | `AgentState.context` | `methodos/adapter.py` |
-| `ψ` (LLM guidance model) | `LLMClient.complete` (called by `generate_guidance`) | `methodos/llm.py` |
+| `ψ` (LLM guidance model) | `LLMClient.complete` (called by `generate_guidance`) | `methodos/llm/__init__.py` |
 | `T_max` (max token budget) | `l_max_tokens` parameter | `methodos/evolution.py::EvolutionEngine.__init__` |
 | `H_rejected` (rejection history) | `RejectionMemory` | `methodos/evolution.py` |
 | `S_val` (validation score) | `_score_validation` (mean of rollout scores on val tasks) | `methodos/evolution.py` |
