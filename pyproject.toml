@@ -108,6 +108,50 @@ addopts = [
     "--cov-report=term-missing",
 ]
 
+[tool.importlinter]
+root_packages = ["methodos"]
+
+[[tool.importlinter.contracts]]
+name = "Package layers from the entry points down to the domain model"
+type = "layers"
+# Higher layers may import lower ones, never the reverse; `|` separates
+# packages of one layer that must not import each other. The evolution loop
+# drives the adapter during rollouts, so `evolution` sits above `adapter`.
+layers = [
+    "methodos.service | methodos.cli",
+    "methodos.jobs",
+    "methodos.evolution",
+    "methodos.adapter",
+    "methodos.guidance",
+    "methodos.llm",
+    "methodos.storage",
+    "methodos.migrations",
+    "methodos.domain | methodos.logs",
+]
+
+[[tool.importlinter.contracts]]
+name = "The domain model depends on no other methodos package"
+type = "forbidden"
+source_modules = ["methodos.domain"]
+forbidden_modules = [
+    "methodos.adapter",
+    "methodos.cli",
+    "methodos.evolution",
+    "methodos.guidance",
+    "methodos.jobs",
+    "methodos.llm",
+    "methodos.logs",
+    "methodos.migrations",
+    "methodos.service",
+    "methodos.storage",
+]
+
+[[tool.importlinter.contracts]]
+name = "Infrastructure packages never import the service or the CLI"
+type = "forbidden"
+source_modules = ["methodos.storage", "methodos.llm", "methodos.jobs"]
+forbidden_modules = ["methodos.service", "methodos.cli"]
+
 [tool.coverage.run]
 branch = true
 source = ["methodos"]

@@ -49,6 +49,12 @@ jobs:
       - name: Lint
         run: uv run ruff check .
 
+      - name: Check import layers
+        run: uv run lint-imports
+
+      - name: Enforce cyclomatic complexity thresholds
+        run: uv run xenon --max-absolute C --max-modules A --max-average A methodos
+
       - name: Verify formatting
         run: uv run ruff format --check methodos tests scripts eval/hotpotqa/*.py examples
 
