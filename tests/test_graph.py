@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from methodos.domain.analysis import GraphAnalyzer, StructuralIssue
 from methodos.domain.edits import (
     EditAddEdge,
     EditAddNode,
@@ -15,17 +18,7 @@ from methodos.domain.edits import (
     EditUpdateAttr,
     GraphEditor,
 )
-from methodos.domain.graph import (
-    StructuralIssue,
-    adjacency,
-    has_cycle,
-    has_path_to,
-    has_reachable_terminal,
-    infer_terminals,
-    match_node,
-    neighborhood,
-    validate,
-)
+from methodos.domain.graph import match_node, neighborhood
 from methodos.domain.schema import (
     Attribute,
     Edge,
@@ -176,11 +169,11 @@ class TestValidate:
             edges=[edge("a", "b")],
             terminal_ids={"b"},
         )
-        assert validate(g) == []
+        assert GraphAnalyzer(g).validate() == []
 
     def test_empty_graph_no_issues(self) -> None:
         g = ProceduralGraph(id="g")
-        assert validate(g) == []
+        assert GraphAnalyzer(g).validate() == []
 
     def test_unreachable_node_reported(self) -> None:
         g = ProceduralGraph(
@@ -189,7 +182,7 @@ class TestValidate:
             edges=[edge("a", "b")],
             terminal_ids={"b"},
         )
-        issues = validate(g)
+        issues = GraphAnalyzer(g).validate()
         codes = [i.code for i in issues]
         assert "unreachable_from_terminal" in codes
         orphan_issues = [i for i in issues if i.node_id == "orphan"]
@@ -202,7 +195,7 @@ class TestValidate:
             edges=[edge("a", "b"), edge("b", "a")],
             terminal_ids={"a"},
         )
-        issues = validate(g, allow_cycles=False)
+        issues = GraphAnalyzer(g).validate(allow_cycles=False)
         assert any(i.code == "cycle_detected" for i in issues)
 
     def test_cycle_allowed_when_allowed(self) -> None:
@@ -212,7 +205,7 @@ class TestValidate:
             edges=[edge("a", "b"), edge("b", "a")],
             terminal_ids={"a"},
         )
-        issues = validate(g, allow_cycles=True)
+        issues = GraphAnalyzer(g).validate(allow_cycles=True)
         assert not any(i.code == "cycle_detected" for i in issues)
 
     def test_inferred_terminals_when_explicit_empty(self) -> None:
@@ -224,7 +217,7 @@ class TestValidate:
             terminal_ids=set(),
         )
         # b is the leaf → inferred terminal; a reaches b → no issues.
-        assert validate(g) == []
+        assert GraphAnalyzer(g).validate() == []
 
     def test_no_terminals_no_edges_returns_empty(self) -> None:
         # Isolated nodes with no edges: no inferred terminals → return early.
@@ -234,7 +227,7 @@ class TestValidate:
             edges=[],
             terminal_ids=set(),
         )
-        assert validate(g) == []
+        assert GraphAnalyzer(g).validate() == []
 
 
 class TestHasPathTo:
@@ -242,7 +235,7 @@ class TestHasPathTo:
 
     def test_src_is_target(self) -> None:
         g = ProceduralGraph(id="g", nodes={"a": Node(id="a")})
-        assert has_path_to(g, "a", {"a"})
+        assert GraphAnalyzer(g).has_path_to("a", {"a"})
 
     def test_direct_neighbor(self) -> None:
         g = ProceduralGraph(
@@ -250,7 +243,7 @@ class TestHasPathTo:
             nodes={"a": Node(id="a"), "b": Node(id="b")},
             edges=[edge("a", "b")],
         )
-        assert has_path_to(g, "a", {"b"})
+        assert GraphAnalyzer(g).has_path_to("a", {"b"})
 
     def test_indirect_path(self) -> None:
         g = ProceduralGraph(
@@ -258,7 +251,7 @@ class TestHasPathTo:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("b", "c")],
         )
-        assert has_path_to(g, "a", {"c"})
+        assert GraphAnalyzer(g).has_path_to("a", {"c"})
 
     def test_no_path(self) -> None:
         g = ProceduralGraph(
@@ -266,11 +259,11 @@ class TestHasPathTo:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b")],
         )
-        assert not has_path_to(g, "c", {"a"})
+        assert not GraphAnalyzer(g).has_path_to("c", {"a"})
 
     def test_unknown_src_returns_false(self) -> None:
         g = ProceduralGraph(id="g", nodes={"a": Node(id="a")})
-        assert not has_path_to(g, "missing", {"a"})
+        assert not GraphAnalyzer(g).has_path_to("missing", {"a"})
 
     def test_multi_target_first_hit(self) -> None:
         g = ProceduralGraph(
@@ -278,7 +271,7 @@ class TestHasPathTo:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("b", "c")],
         )
-        assert has_path_to(g, "a", {"c", "b"})
+        assert GraphAnalyzer(g).has_path_to("a", {"c", "b"})
 
     def test_handles_cycle(self) -> None:
         g = ProceduralGraph(
@@ -286,7 +279,7 @@ class TestHasPathTo:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("b", "a"), edge("a", "c")],
         )
-        assert has_path_to(g, "a", {"c"})
+        assert GraphAnalyzer(g).has_path_to("a", {"c"})
 
     def test_skips_revisited_nodes(self) -> None:
         # Diamond: a -> b, a -> c, b -> d, c -> d. BFS revisits d via two paths.
@@ -305,7 +298,7 @@ class TestHasPathTo:
                 edge("c", "d"),
             ],
         )
-        assert has_path_to(g, "a", {"d"})
+        assert GraphAnalyzer(g).has_path_to("a", {"d"})
 
 
 class TestHasReachableTerminal:
@@ -318,7 +311,7 @@ class TestHasReachableTerminal:
             edges=[edge("a", "b")],
             terminal_ids={"b"},
         )
-        assert has_reachable_terminal(g, "a") is True
+        assert GraphAnalyzer(g).has_reachable_terminal("a") is True
 
     def test_false_when_no_terminal_declared(self) -> None:
         g = ProceduralGraph(
@@ -326,11 +319,11 @@ class TestHasReachableTerminal:
             nodes={"a": Node(id="a")},
             terminal_ids=set(),
         )
-        assert has_reachable_terminal(g, "a") is False
+        assert GraphAnalyzer(g).has_reachable_terminal("a") is False
 
     def test_false_when_unknown_node(self) -> None:
         g = ProceduralGraph(id="g", nodes={"a": Node(id="a")}, terminal_ids={"a"})
-        assert has_reachable_terminal(g, "missing") is False
+        assert GraphAnalyzer(g).has_reachable_terminal("missing") is False
 
 
 class TestGraphEditor:
@@ -508,7 +501,7 @@ class TestAdjacency:
 
     def test_empty(self) -> None:
         g = ProceduralGraph(id="g")
-        assert adjacency(g) == {}
+        assert GraphAnalyzer(g).adjacency() == {}
 
     def test_singleedge(self) -> None:
         g = ProceduralGraph(
@@ -516,7 +509,7 @@ class TestAdjacency:
             nodes={"a": Node(id="a"), "b": Node(id="b")},
             edges=[edge("a", "b")],
         )
-        adj = adjacency(g)
+        adj = GraphAnalyzer(g).adjacency()
         assert adj == {"a": ["b"], "b": []}
 
     def test_multi_edges(self) -> None:
@@ -525,7 +518,7 @@ class TestAdjacency:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("a", "c")],
         )
-        adj = adjacency(g)
+        adj = GraphAnalyzer(g).adjacency()
         assert sorted(adj["a"]) == ["b", "c"]
 
 
@@ -538,7 +531,7 @@ class TestInferTerminals:
             nodes={"a": Node(id="a"), "b": Node(id="b")},
             edges=[edge("a", "b")],
         )
-        assert infer_terminals(g) == {"b"}
+        assert GraphAnalyzer(g).infer_terminals() == {"b"}
 
     def test_two_leaves(self) -> None:
         g = ProceduralGraph(
@@ -546,14 +539,14 @@ class TestInferTerminals:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("a", "c")],
         )
-        assert infer_terminals(g) == {"b", "c"}
+        assert GraphAnalyzer(g).infer_terminals() == {"b", "c"}
 
     def test_no_edges_all_terminal(self) -> None:
         g = ProceduralGraph(
             id="g",
             nodes={"a": Node(id="a"), "b": Node(id="b")},
         )
-        assert infer_terminals(g) == {"a", "b"}
+        assert GraphAnalyzer(g).infer_terminals() == {"a", "b"}
 
 
 class TestHasCycle:
@@ -565,7 +558,7 @@ class TestHasCycle:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("b", "c")],
         )
-        assert has_cycle(g) is False
+        assert GraphAnalyzer(g).has_cycle() is False
 
     def test_direct_cycle(self) -> None:
         g = ProceduralGraph(
@@ -573,7 +566,7 @@ class TestHasCycle:
             nodes={"a": Node(id="a"), "b": Node(id="b")},
             edges=[edge("a", "b"), edge("b", "a")],
         )
-        assert has_cycle(g) is True
+        assert GraphAnalyzer(g).has_cycle() is True
 
     def test_three_node_cycle(self) -> None:
         g = ProceduralGraph(
@@ -581,15 +574,15 @@ class TestHasCycle:
             nodes={"a": Node(id="a"), "b": Node(id="b"), "c": Node(id="c")},
             edges=[edge("a", "b"), edge("b", "c"), edge("c", "a")],
         )
-        assert has_cycle(g) is True
+        assert GraphAnalyzer(g).has_cycle() is True
 
     def test_empty_no_cycle(self) -> None:
         g = ProceduralGraph(id="g")
-        assert has_cycle(g) is False
+        assert GraphAnalyzer(g).has_cycle() is False
 
     def test_isolated_node_no_cycle(self) -> None:
         g = ProceduralGraph(id="g", nodes={"a": Node(id="a")})
-        assert has_cycle(g) is False
+        assert GraphAnalyzer(g).has_cycle() is False
 
 
 class TestStructuralIssue:
@@ -618,10 +611,15 @@ class TestStructuralIssue:
         assert a != b
 
     def test_inequality_with_non_issue(self) -> None:
-        issue = StructuralIssue(code="x", message="y")
+        issue: object = StructuralIssue(code="x", message="y")
         assert issue != "string"
         assert issue != 42
         assert issue is not None
+
+    def test_is_frozen(self) -> None:
+        issue = StructuralIssue(code="x", message="y")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            issue.code = "z"  # type: ignore[misc]
 
 
 # ----------------------------------------------------------------------------
@@ -696,19 +694,19 @@ class TestProperties:
     @given(small_acyclic_graph())
     @settings(max_examples=20, deadline=None)
     def test_acyclic_graph_has_no_cycle(self, g: ProceduralGraph) -> None:
-        assert has_cycle(g) is False
+        assert GraphAnalyzer(g).has_cycle() is False
 
     @given(small_acyclic_graph())
     @settings(max_examples=20, deadline=None)
     def test_first_node_reaches_terminal(self, g: ProceduralGraph) -> None:
         first = next(iter(g.nodes))
         terminal = next(iter(g.terminal_ids))
-        assert has_path_to(g, first, {terminal})
+        assert GraphAnalyzer(g).has_path_to(first, {terminal})
 
     @given(small_acyclic_graph())
     @settings(max_examples=20, deadline=None)
     def test_validate_clean_on_acyclic(self, g: ProceduralGraph) -> None:
-        assert validate(g) == []
+        assert GraphAnalyzer(g).validate() == []
 
     @given(small_acyclic_graph())
     @settings(max_examples=20, deadline=None)
@@ -726,7 +724,7 @@ class TestProperties:
     @given(small_directed_graph())
     @settings(max_examples=40, deadline=None)
     def test_adjacency_preserves_every_edge(self, g: ProceduralGraph) -> None:
-        adjacency_map = adjacency(g)
+        adjacency_map = GraphAnalyzer(g).adjacency()
         assert set(adjacency_map) == set(g.nodes)
         assert all(edge.dst in adjacency_map[edge.src] for edge in g.edges)
 
@@ -744,5 +742,5 @@ class TestProperties:
     @given(small_directed_graph())
     @settings(max_examples=40, deadline=None)
     def test_cycle_detection_matches_back_edge_reachability(self, g: ProceduralGraph) -> None:
-        expected = any(has_path_to(g, edge.dst, {edge.src}) for edge in g.edges)
-        assert has_cycle(g) is expected
+        expected = any(GraphAnalyzer(g).has_path_to(edge.dst, {edge.src}) for edge in g.edges)
+        assert GraphAnalyzer(g).has_cycle() is expected

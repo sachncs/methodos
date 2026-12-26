@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from methodos.adapter import PGAdapter, Solver
+from methodos.domain.analysis import GraphAnalyzer
 from methodos.domain.edits import (
     Edit,
     EditAddEdge,
@@ -39,7 +40,6 @@ from methodos.domain.edits import (
     EditUpdateAttr,
     GraphEditor,
 )
-from methodos.domain.graph import validate as graph_validate
 from methodos.domain.schema import ProceduralGraph
 from methodos.domain.text import TokenTail
 from methodos.llm import LLMClient
@@ -290,7 +290,7 @@ def validate_candidate(
         logger.info("structural rejection: %s", exc)
         return None
 
-    issues = graph_validate(candidate, allow_cycles=allow_cycles)
+    issues = GraphAnalyzer(candidate).validate(allow_cycles=allow_cycles)
     if issues:
         codes = sorted({i.code for i in issues})
         logger.info("candidate rejected by structural checks: %s", codes)
