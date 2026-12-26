@@ -16,6 +16,7 @@ queries:
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.util
 import sqlite3
@@ -198,6 +199,7 @@ class PostgresPool:
         min_size: Minimum pooled connections.
         max_size: Maximum pooled connections.
         pool: The open asyncpg pool, or `None` before first use.
+        open_lock: Serializes first-use pool creation and schema setup.
     """
 
     def __init__(
@@ -234,21 +236,43 @@ class PostgresPool:
         self.migrations = migrations
         self.metadata_table = metadata_table
         self.pool: Any | None = None
+        self.open_lock = asyncio.Lock()
 
     async def open(self) -> Any:
         """Return the pool, creating it and applying the schema on first use.
+
+        Concurrent first callers share one pool: creation is serialized, and
+        the pool is published only after the schema setup has finished, so no
+        caller can use it against a half-applied schema.
+
+        Returns:
+            The open asyncpg pool.
 
         Raises:
             RuntimeError: If asyncpg is not installed.
         """
         if self.pool is not None:
             return self.pool
+        async with self.open_lock:
+            if self.pool is None:
+                self.pool = await self.create_pool()
+        return self.pool
+
+    async def create_pool(self) -> Any:
+        """Create a new pool and apply the schema, terminating it on failure.
+
+        Returns:
+            The new pool with the schema applied.
+
+        Raises:
+            RuntimeError: If asyncpg is not installed.
+        """
         asyncpg = ASYNCPG.load()
-        self.pool = await asyncpg.create_pool(
+        pool = await asyncpg.create_pool(
             dsn=self.dsn, min_size=self.min_size, max_size=self.max_size
         )
         try:
-            async with self.pool.acquire() as connection:
+            async with pool.acquire() as connection:
                 for statement in self.statements:
                     await connection.execute(statement)
                 if self.migrations is not None:
@@ -260,12 +284,12 @@ class PostgresPool:
                         0 if version is None else int(version),
                         metadata_table=self.metadata_table,
                     )
-        except Exception:
+        except BaseException:
             logger.exception("postgres_schema_setup_failed", min_size=self.min_size)
-            await self.close()
+            pool.terminate()
             raise
         logger.info("postgres_pool_opened", min_size=self.min_size, max_size=self.max_size)
-        return self.pool
+        return pool
 
     async def close(self) -> None:
         """Close the pool if it is open."""

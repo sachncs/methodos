@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +18,18 @@ from methodos.storage.backends import (
     PostgresPool,
     SqliteDatabase,
 )
+
+
+class CountingPoolFactory:
+    """Wraps `asyncpg.create_pool` and counts the pools it creates."""
+
+    def __init__(self, create_pool: Any) -> None:
+        self.create_pool = create_pool
+        self.calls = 0
+
+    async def __call__(self, **kwargs: Any) -> Any:
+        self.calls += 1
+        return await self.create_pool(**kwargs)
 
 
 class TestOptionalDependency:
@@ -161,6 +175,28 @@ class TestPostgresPool:
         finally:
             await pool.close()
         assert pool.pool is None
+
+    @pytest.mark.postgres
+    async def test_concurrent_open_creates_one_pool_after_schema_setup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dsn = os.environ.get("METHODOS_POSTGRES_TEST_DSN")
+        if not dsn:
+            pytest.skip("requires METHODOS_POSTGRES_TEST_DSN")
+        asyncpg = ASYNCPG.load()
+        factory = CountingPoolFactory(asyncpg.create_pool)
+        monkeypatch.setattr(asyncpg, "create_pool", factory)
+        pool = PostgresPool(dsn=dsn, statements=("SELECT pg_sleep(0.2)",))
+        try:
+            first = asyncio.create_task(pool.open())
+            second = asyncio.create_task(pool.open())
+            await asyncio.sleep(0.1)
+            assert pool.pool is None
+            opened = await asyncio.gather(first, second)
+            assert opened[0] is opened[1] is pool.pool
+            assert factory.calls == 1
+        finally:
+            await pool.close()
 
     @pytest.mark.postgres
     async def test_failed_setup_closes_pool(self) -> None:
