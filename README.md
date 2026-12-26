@@ -4,90 +4,173 @@
 
 Self-evolving procedural graph adapter for LLM agents.
 
-`methodos` wraps any ReAct-style agent with **queryable procedural knowledge**
-that improves itself from execution feedback. The procedural graph is the
-procedural counterpart to a knowledge graph: it answers *what-to-do*
-questions by exposing a localized subgraph of admissible next procedures.
-An LLM refiner edits the graph offline based on what worked and what
-didn't — implementing paper Algorithm 1.
+`methodos` gives any ReAct-style agent **procedural knowledge it can query**
+and that improves from execution feedback. A procedural graph is the
+procedural counterpart of a knowledge graph: it answers *what to do next* by
+showing the agent a small subgraph of admissible next steps. Offline, an LLM
+refiner edits the graph based on what worked and what did not, and a gate
+keeps an edit only if validation scores do not drop.
 
 methodos is an independent implementation of *Procedural Graphs:
 Self-Evolving Execution Structures for LLM Agents* (Lu, Chen, Wu, Arik;
 Google; [arXiv 2609.09153](https://arxiv.org/abs/2609.09153), September 2026).
-See [Citing](#citing) and [docs/paper-mapping.md](docs/paper-mapping.md).
+[docs/paper-mapping.md](docs/paper-mapping.md) maps every equation and
+Algorithm 1 line to the code. See [Citing](#citing).
 
-## At a glance
+## Install
+
+methodos is not on PyPI. Install it from GitHub (Python 3.12 or newer):
+
+```bash
+pip install "git+https://github.com/sachncs/methodos"
+pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos"   # + asyncpg
+pip install "methodos[vec] @ git+https://github.com/sachncs/methodos"        # + sqlite-vec
+```
+
+The `eval` (HotpotQA harness) and `dev` extras are for a source checkout:
+`uv sync --all-extras`.
+
+## Quick start
+
+Describe a procedure, wrap your agent with `PGAdapter`, and evolve the graph
+with `EvolutionEngine`. `LiteLLMClient` reaches any provider
+[litellm](https://github.com/BerriAI/litellm) supports, so set the matching
+key (`OPENAI_API_KEY` for `gpt-4o-mini`). CI runs these snippets with a
+scripted, network-free provider, so they track the current API.
 
 ```python
 import asyncio
 
 from methodos import (
-    Node,
-    Edge,
-    Attribute,
-    Relation,
-    ProceduralGraph,
-    PGAdapter,
-    Solver,
     AgentState,
+    Attribute,
+    Edge,
     LiteLLMClient,
+    Node,
+    PGAdapter,
+    ProceduralGraph,
+    Relation,
 )
 
-
-class MySolver:
-    """Any object with an async step(state) -> str satisfies Solver Protocol."""
-
-    async def step(self, state: AgentState) -> str:
-        # Use state.context (which contains the procedural guidance)
-        # when constructing your LLM prompt.
-        return "search"
-
-
 graph = ProceduralGraph(
-    id="example",
+    id="qa",
     nodes={
-        "start": Node(id="start"),
-        "search": Node(id="search", description="search Wikipedia"),
-        "answer": Node(id="answer"),
+        "search": Node(id="search", description="search Wikipedia for evidence"),
+        "answer": Node(id="answer", description="give the final answer"),
     },
     edges=[
-        Edge(
-            src="start",
-            dst="search",
-            relation=Relation.LEADS_TO,
-            attribute=Attribute(
-                condition="need information",
-                guidance="call search with focused query",
-                pitfalls="don't search with the full question",
-            ),
-        ),
         Edge(
             src="search",
             dst="answer",
             relation=Relation.LEADS_TO,
             attribute=Attribute(
-                condition="have enough info",
-                guidance="synthesize a concise answer",
-                pitfalls="don't repeat observations",
+                condition="the evidence answers the question",
+                guidance="answer in a few words, using the evidence",
+                pitfalls="do not repeat the whole observation",
             ),
         ),
     ],
     terminal_ids={"answer"},
 )
 
-adapter = PGAdapter(
-    solver=MySolver(),
-    graph=graph,
-    llm=LiteLLMClient(model="gpt-4o-mini"),
-)
 
-trajectory: list[tuple[str, str]] = []
-for _ in range(3):
-    action = asyncio.run(
-        adapter.step(query="What is the capital of France?", trajectory=trajectory)
-    )
-    trajectory.append((action, "(host provides observation)"))
+class TwoStepSolver:
+    """Any object with `async def step(self, state) -> str` is a Solver."""
+
+    async def step(self, state: AgentState) -> str:
+        # A real solver puts state.context (the guidance) into its LLM prompt.
+        return "answer" if state.trajectory else "search"
+
+
+llm = LiteLLMClient(model="gpt-4o-mini")
+adapter = PGAdapter(solver=TwoStepSolver(), graph=graph, llm=llm)
+action = asyncio.run(adapter.step(query="Which country is Paris the capital of?", trajectory=[]))
+print(action)
 ```
+
+Evolution needs storage, tasks and a way to run actions in your environment:
+
+```python
+from methodos import EvolutionEngine, StorageSettings, Task
+from methodos.evolution import RolloutRunner
+
+
+class QaEnvironment:
+    """ActionExecutor: answering ends the rollout as a success."""
+
+    async def execute(self, action: str) -> str:
+        if action == "answer":
+            return RolloutRunner.TERMINATE_SUCCESS
+        return "Paris is the capital and largest city of France."
+
+
+repo = StorageSettings.from_env().open()  # SQLite under PGRAPH_HOME (~/.methodos)
+asyncio.run(repo.save_graph(graph))
+engine = EvolutionEngine(
+    llm=llm,
+    repo=repo,
+    train_tasks=[Task(query="Which country is Paris the capital of?", expected="France")],
+    val_tasks=[Task(query="Which country is Rome the capital of?", expected="Italy")],
+    solver=TwoStepSolver(),
+    action_executor=QaEnvironment(),
+    k_rounds=2,
+)
+evolved = asyncio.run(engine.run(asyncio.run(repo.load_graph("qa"))))
+print(sorted(evolved.nodes))
+```
+
+The [getting-started guide](https://sachncs.github.io/methodos/docs/getting-started/)
+walks through each step, plus the REST service and the CLI.
+
+## Service and CLI
+
+```bash
+uvicorn methodos.service:app --host 127.0.0.1 --port 8000   # REST service
+methodos init --graph-id qa       # create a graph in the configured store
+methodos inspect --graph-id qa    # print a summary
+methodos serve                    # the REST service, via the CLI
+methodos backup ./methodos-backup.db
+```
+
+Storage comes from `PGRAPH_*` variables (`PGRAPH_BACKEND=sqlite|filesystem|postgres`,
+`PGRAPH_HOME`, `PGRAPH_POSTGRES_DSN`) and the service from `METHODOS_*`
+variables (API keys, roles, tenants, limits, `METHODOS_LOG_LEVEL`,
+`METHODOS_LOG_FORMAT`). Staging and production refuse to start without
+authentication and durable storage. See [docs/deployment.md](docs/deployment.md).
+
+## How it works
+
+**At each agent step** (paper §3.2), `PGAdapter` matches the last action to a
+node (`ActionMatcher`), takes its 2-hop neighbourhood
+(`NeighborhoodExtractor`), asks the LLM to turn it into a short guidance
+paragraph (`GuidanceGenerator`, cached by `GuidanceCache`), and passes it to
+your solver in `AgentState.context`.
+
+**Offline** (paper §3.3, Algorithm 1), `EvolutionEngine` repeats for K rounds:
+run the agent on the next stride of training tasks (`RolloutRunner`), ask the
+refiner for edits (`Refiner`), build and check the candidate (`StructuralCheck`),
+score it on validation tasks, and keep it if the `AcceptanceGate` agrees
+(`MeanScoreGate`, the paper's `>=` rule, by default). Rejected candidates go
+into a bounded `RejectionMemory` that the refiner sees next round.
+
+## Architecture
+
+| Package | Role |
+|---|---|
+| `methodos.domain` | Graph model, edits and graph algorithms; no I/O |
+| `methodos.guidance`, `methodos.adapter` | Runtime guidance around your `Solver` |
+| `methodos.evolution` | Algorithm 1: rollouts, refiner, structural check, gates, rejection memory |
+| `methodos.llm` | `LiteLLMClient`, failover, retries, token budgets, circuit breakers |
+| `methodos.storage` | SQLite (default), Postgres and filesystem repositories |
+| `methodos.jobs` | Durable evolution jobs with leases, retries and idempotency |
+| `methodos.service` | FastAPI service (`ApiApplication`) with authentication, tenancy and request hardening |
+| `methodos.cli` | The `methodos` command |
+| `eval/hotpotqa` | HotpotQA harness with run manifests and paired multi-seed comparison |
+
+Every capability is a `typing.Protocol` with real implementations, every
+state change emits a structured log event, and HTTP, storage, LLM and job
+work is traced with OpenTelemetry. [docs/architecture.md](docs/architecture.md)
+has diagrams of the layering, Algorithm 1 and the request path.
 
 ## Evaluation status
 
@@ -98,129 +181,33 @@ graph guidance against 58.8 EM and 71.21 F1 for the unguided baseline. These
 are paper-reported numbers. `eval/hotpotqa/` is the harness for reproducing
 them; see [docs/evaluation.md](docs/evaluation.md).
 
-## Install
-
-```bash
-pip install methodos              # core (SQLite default)
-pip install methodos[eval]        # + datasets/pandas/tiktoken for HotpotQA eval
-pip install methodos[vec]         # + sqlite-vec for fuzzy graph match
-pip install methodos[postgres]   # + asyncpg for horizontally scaled service deployments
-pip install methodos[dev]         # pytest/ruff/mypy/hypothesis
-```
-
-## CLI
-
-```bash
-methodos init                       # create a default graph
-methodos inspect                    # graph summary
-methodos serve                      # FastAPI on 127.0.0.1:8000
-methodos replay                     # print recent trajectories
-methodos eval hotpotqa --n 200       # paired with-PG vs without-PG eval
-```
-
-## What it does
-
-**Online inference (per agent step):**
-
-1. Match the agent's last action to a node via `match_node(last_action, graph.nodes)`.
-2. Extract a 2-hop neighborhood (paper §3.2 default).
-3. Cache the guidance key `(graph.id, last_action, last_obs)`.
-4. Ask the LLM to translate the subgraph into a short guidance paragraph (cached).
-5. Inject that paragraph into `AgentState.context` and call the host solver.
-
-**Offline self-evolution (Algorithm 1):**
-
-For each round:
-1. Run the adapter on train tasks; record trajectories + scores.
-2. Ask the refiner LLM to propose `Edit` operations (add/delete node or edge, update attribute).
-3. Apply edits structurally; reject candidates with cycles or unreachable nodes.
-4. Accept iff validation score did not regress; otherwise append to bounded rejection memory.
-
-See `docs/paper-mapping.md` for section-by-section mapping to the paper.
-
-## Architecture
-
-```
-methodos/
-├── schema.py        Pydantic v2 data models + Edit discriminated union
-├── graph.py         Pure functions: match, neighborhood, validate, apply_edits
-├── llm.py           LLMClient Protocol + LiteLLMClient (litellm)
-├── guidance.py      Ψ prompt + generate_guidance
-├── adapter.py       AgentState, Solver Protocol, GuidanceCache, PGAdapter
-├── evolution.py     Algorithm 1 + EvolutionEngine
-├── repo.py          Repository + VectorIndex Protocols (SQLite, Postgres, FS, sqlite-vec)
-├── service.py       FastAPI app factory (REST: /v1/graphs, /guidance)
-└── cli.py           Typer CLI
-
-eval/
-└── hotpotqa/        Paired with-PG vs without-PG eval on HotpotQA
-
-examples/
-├── simple_react.py         EchoSolver + 3-node graph + in-process loop
-├── hosted_service.py       1-line uvicorn entrypoint
-└── evolve_from_scratch.py  Full Algorithm 1 smoke test
-
-docs/
-├── architecture.md         Module map, data flow, persistence layout
-├── api.md                  Full public API reference
-├── deployment.md           Docker, env vars, production checklist
-├── evaluation.md           HotpotQA methodology + how to wire others
-└── paper-mapping.md        Paper sections → file:line
-```
-
 ## Documentation
 
-- [Product site](https://sachncs.github.io/methodos/) — overview, standalone guides, and deployment path
-- [Web documentation](https://sachncs.github.io/methodos/docs/) — getting started, API, production, engineering, and evaluation guides
-- [Architecture](docs/architecture.md) — module map and data flow
-- [API reference](docs/api.md) — every public symbol
-- [Deployment](docs/deployment.md) — Docker, env vars, prod checklist
-- [Evaluation](docs/evaluation.md) — HotpotQA harness + extending to other benchmarks
-- [Paper mapping](docs/paper-mapping.md) — paper sections → code locations
-- [Engineering principles](docs/engineering.md) — boundaries, polymorphism, and reliability rules
-- [Testing](docs/testing.md) — local quality gate and integration test matrix
-- [Production-readiness audit](docs/production-readiness.md) — issue inventory and remediation plan
+The [web documentation](https://sachncs.github.io/methodos/docs/) renders the
+Markdown files in `docs/`:
 
-The web documentation is the recommended entry point for users and
-contributors. The Markdown files remain the source-of-truth reference for
-maintainers and are not required to use the product.
+- [Architecture](docs/architecture.md): packages, interfaces, diagrams
+- [API reference](docs/api.md): every public name and REST endpoint, generated from docstrings
+- [Paper mapping](docs/paper-mapping.md): equations, Algorithm 1 and divergences
+- [Compatibility](docs/compatibility.md): release policy and the 0.1 to 0.2 upgrade
+- [Evaluation](docs/evaluation.md): the HotpotQA harness
+- [Deployment](docs/deployment.md), [Operations](docs/operations.md),
+  [Production readiness](docs/production-readiness.md): running the service
+- [Engineering principles](docs/engineering.md) and [Testing](docs/testing.md): house rules and gates
 
 ## Development
 
 ```bash
-# Sync deps
-uv sync
-
-# Lint, format, type-check
-uv run ruff check .
-uv run mypy methodos/ tests/
-
-# Tests
-uv run pytest                                          # full suite
-uv run pytest --cov=methodos --cov-fail-under=95      # with coverage gate
-
-# Service
-uv run uvicorn methodos.service:app --reload --host 127.0.0.1 --port 8000
-
-# Eval
-uv sync --extra eval
-python -m eval.hotpotqa.run --n 5
-
-# Docker
-docker build -t methodos:0.1.0 -f docker/Dockerfile .
-docker compose -f docker/compose.yml up methodos
+uv sync --all-extras
+uv run ruff check . && uv run lint-imports
+uv run ruff format --check methodos tests scripts eval/hotpotqa/*.py examples
+uv run mypy methodos tests scripts eval/hotpotqa/*.py examples
+uv run pytest --cov=methodos --cov-fail-under=95
+uv run python scripts/doc_reference_check.py check
 ```
 
-## Engineering standards
-
-- **Google Python Style** — `snake_case`, `PascalCase`, `UPPER_SNAKE_CASE`
-- **Semiprivate naming** — public APIs are explicit; implementation-only state
-  uses one leading underscore, while double underscores are reserved for
-  language protocols and name-mangling cases
-- **No lazy imports** — top-of-file absolute imports
-- **Highest polymorphism** — `typing.Protocol` everywhere, no ABCs
-- **Minimal abstraction** — Pydantic models for data; classes only for stateful behavior
-- **Highest standards** — `mypy --strict` clean, ≥95% coverage, comprehensive tests
+[CONTRIBUTING.md](CONTRIBUTING.md) describes the workflow (small atomic
+commits on `master`) and the rules the tests enforce.
 
 ## Citing
 
