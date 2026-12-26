@@ -842,27 +842,6 @@ class TestGetGraph:
         assert response.json()["code"] == "not_found"
         assert response.json()["request_id"]
 
-    def test_legacy_repository_rejects_versioned_update(
-        self, seeded_repo: SQLiteRepository
-    ) -> None:
-        class LegacyRepository:
-            async def load_graph(self, graph_id: str) -> ProceduralGraph:
-                return await seeded_repo.load_graph(graph_id)
-
-            async def save_graph(self, graph: ProceduralGraph) -> None:
-                await seeded_repo.save_graph(graph)
-
-        app = create_app(repo=cast(Repository, LegacyRepository()), llm=ScriptedLLM())
-        with TestClient(app) as legacy_client:
-            graph = legacy_client.get("/v1/graphs/g1").json()
-            response = legacy_client.put(
-                "/v1/graphs/g1",
-                headers={"If-Match": "0"},
-                json=graph,
-            )
-        assert response.status_code == 501
-        assert response.json()["code"] == "not_implemented"
-
 
 # ----------------------------------------------------------------------------
 # POST /v1/graphs
@@ -916,22 +895,6 @@ class TestCreateGraph:
     def test_path_unsafe_id_rejected(self, client: TestClient) -> None:
         response = client.post("/v1/graphs", json={"id": "../escape"})
         assert response.status_code == 422
-
-    def test_legacy_repository_uses_safe_fallback(self, seeded_repo: SQLiteRepository) -> None:
-        class LegacyRepository:
-            async def load_graph(self, graph_id: str) -> ProceduralGraph:
-                return await seeded_repo.load_graph(graph_id)
-
-            async def save_graph(self, graph: ProceduralGraph) -> None:
-                await seeded_repo.save_graph(graph)
-
-        app = create_app(
-            repo=cast(Repository, LegacyRepository()),
-            llm=ScriptedLLM(responses=["x"]),
-        )
-        with TestClient(app) as legacy_client:
-            assert legacy_client.post("/v1/graphs", json={"id": "legacy"}).status_code == 201
-            assert legacy_client.post("/v1/graphs", json={"id": "legacy"}).status_code == 409
 
 
 # ----------------------------------------------------------------------------

@@ -30,7 +30,7 @@ import uvicorn
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
-from methodos.storage import BackupRepository, Repository, Task, build_repository
+from methodos.storage import BackupStore, Repository, Task, build_repository
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ def backup(
 
     async def _run() -> None:
         repo = build_repo_from_env()
-        if not isinstance(repo, BackupRepository):
+        if not isinstance(repo, BackupStore):
             typer.echo("The configured backend does not support local backups.", err=True)
             raise typer.Exit(code=2)
         await repo.backup_to(destination)
@@ -160,7 +160,7 @@ def verify_backup(
 
     async def _run() -> None:
         repo = build_repo_from_env()
-        if not isinstance(repo, BackupRepository):
+        if not isinstance(repo, BackupStore):
             typer.echo("The configured backend does not support local backups.", err=True)
             raise typer.Exit(code=2)
         await repo.verify_backup(source)
@@ -178,7 +178,7 @@ def restore_backup(
 
     async def _run() -> None:
         repo = build_repo_from_env()
-        if not isinstance(repo, BackupRepository):
+        if not isinstance(repo, BackupStore):
             typer.echo("The configured backend does not support local restores.", err=True)
             raise typer.Exit(code=2)
         await repo.restore_backup_to(source, destination)

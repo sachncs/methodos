@@ -565,22 +565,30 @@ class TestEvolutionEngineRun:
             gate=gate,
         )
 
+    @staticmethod
+    async def seeded(repo: InMemoryRepository) -> ProceduralGraph:
+        graph = make_sample_graph()
+        await repo.save_graph(graph)
+        return graph
+
     async def test_accepts_initial_when_no_edits(self) -> None:
         repo = InMemoryRepository()
-        graph = make_sample_graph()
+        graph = await self.seeded(repo)
         result = await self.engine(RefinerScriptLLM("[]"), repo, k_rounds=3).run(graph)
-        assert result == graph
+        assert result.revision == graph.revision + 1
+        assert result.model_copy(update={"revision": graph.revision}) == graph
         assert [event.outcome for event in repo.evolution_events] == ["accepted"] * 3
 
     async def test_accepts_valid_candidate_on_improvement(self) -> None:
-        engine = self.engine(RefinerScriptLLM(EditPayloads.verify_step()), InMemoryRepository())
-        result = await engine.run(make_sample_graph())
+        repo = InMemoryRepository()
+        engine = self.engine(RefinerScriptLLM(EditPayloads.verify_step()), repo)
+        result = await engine.run(await self.seeded(repo))
         assert "verify" in result.nodes
 
     async def test_rejects_structurally_invalid_candidate(self) -> None:
         repo = InMemoryRepository()
         engine = self.engine(RefinerScriptLLM(EditPayloads.duplicate_node()), repo)
-        result = await engine.run(make_sample_graph())
+        result = await engine.run(await self.seeded(repo))
         assert set(result.nodes) == {"start", "search", "answer"}
         assert len(engine.rejection) == 1
         event = repo.evolution_events[0]
@@ -590,7 +598,8 @@ class TestEvolutionEngineRun:
 
     async def test_rejection_memory_included_in_next_prompt(self) -> None:
         llm = RefinerScriptLLM(EditPayloads.duplicate_node())
-        await self.engine(llm, InMemoryRepository(), k_rounds=2).run(make_sample_graph())
+        repo = InMemoryRepository()
+        await self.engine(llm, repo, k_rounds=2).run(await self.seeded(repo))
         refiner_calls = llm.refiner_calls()
         assert len(refiner_calls) == 2
         assert "REJECTED" not in refiner_calls[0]
@@ -598,7 +607,7 @@ class TestEvolutionEngineRun:
 
     async def test_persists_final_graph(self) -> None:
         repo = InMemoryRepository()
-        result = await self.engine(RefinerScriptLLM("[]"), repo).run(make_sample_graph())
+        result = await self.engine(RefinerScriptLLM("[]"), repo).run(await self.seeded(repo))
         loaded = await repo.load_graph(result.id)
         assert loaded.id == result.id
         assert len(repo.evolution_events) == 1
@@ -617,7 +626,7 @@ class TestEvolutionEngineRun:
         engine = self.engine(
             RefinerScriptLLM(EditPayloads.verify_detour()), repo, gate=RejectAllGate()
         )
-        result = await engine.run(make_sample_graph())
+        result = await engine.run(await self.seeded(repo))
         assert "verify" not in result.nodes
         assert repo.evolution_events[0].outcome == "rejected_score"
         assert repo.evolution_events[0].candidate_score == 0.0

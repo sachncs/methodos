@@ -36,7 +36,12 @@ from methodos.domain.schema import (
     Relation,
 )
 from methodos.llm import LLMClient
-from methodos.storage import EvolutionEvent, GraphRevisionConflictError, Trajectory
+from methodos.storage import (
+    EvolutionEvent,
+    GraphAlreadyExistsError,
+    GraphRevisionConflictError,
+    Trajectory,
+)
 
 # Modules that import the optional `eval` extra are skipped at collection
 # time when it is not installed, so `pytest` works with only `[dev]`.
@@ -125,10 +130,10 @@ class RaisingSolver:
 
 
 class InMemoryRepository:
-    """In-process Repository implementation for tests.
+    """In-process `Repository` implementation for tests.
 
-    Satisfies the `Repository` Protocol so it can be passed where any
-    Repository is expected. State lives in plain dicts / lists.
+    Mirrors the revision semantics of the real backends: every successful write
+    advances the stored revision. State lives in plain dicts and lists.
     """
 
     def __init__(self) -> None:
@@ -136,6 +141,13 @@ class InMemoryRepository:
         self.trajectories: list[tuple[str, str, Trajectory]] = []
         self.snapshots: list[tuple[str, str, ProceduralGraph]] = []
         self.evolution_events: list[EvolutionEvent] = []
+        self.open = False
+
+    async def initialize(self) -> None:
+        self.open = True
+
+    async def close(self) -> None:
+        self.open = False
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
         if graph_id not in self.graphs:
@@ -143,7 +155,23 @@ class InMemoryRepository:
         return self.graphs[graph_id].model_copy(deep=True)
 
     async def save_graph(self, graph: ProceduralGraph) -> None:
+        if graph.id in self.graphs:
+            graph.revision = self.graphs[graph.id].revision + 1
         self.graphs[graph.id] = graph.model_copy(deep=True)
+
+    async def create_graph(self, graph: ProceduralGraph) -> None:
+        if graph.id in self.graphs:
+            raise GraphAlreadyExistsError(f"graph {graph.id!r} already exists")
+        self.graphs[graph.id] = graph.model_copy(deep=True)
+
+    async def save_graph_if_revision(
+        self, graph: ProceduralGraph, expected_revision: int
+    ) -> ProceduralGraph:
+        current = await self.load_graph(graph.id)
+        self.require_revision(current, expected_revision)
+        updated = graph.model_copy(update={"revision": current.revision + 1}, deep=True)
+        self.graphs[graph.id] = updated.model_copy(deep=True)
+        return updated
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         graph = await self.load_graph(graph_id)
@@ -157,12 +185,33 @@ class InMemoryRepository:
         expected_revision: int,
     ) -> None:
         graph = await self.load_graph(graph_id)
+        self.require_revision(graph, expected_revision)
+        self.snapshots.append((graph_id, tag, graph))
+
+    async def restore_snapshot(
+        self,
+        graph_id: str,
+        tag: str,
+        *,
+        expected_revision: int | None = None,
+    ) -> ProceduralGraph:
+        current = await self.load_graph(graph_id)
+        if expected_revision is not None:
+            self.require_revision(current, expected_revision)
+        tagged = [graph for gid, name, graph in self.snapshots if (gid, name) == (graph_id, tag)]
+        if not tagged:
+            raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
+        restored = tagged[-1].model_copy(update={"revision": current.revision + 1}, deep=True)
+        self.graphs[graph_id] = restored.model_copy(deep=True)
+        return restored
+
+    @staticmethod
+    def require_revision(graph: ProceduralGraph, expected_revision: int) -> None:
         if graph.revision != expected_revision:
             raise GraphRevisionConflictError(
-                f"graph {graph_id!r} revision changed; expected "
+                f"graph {graph.id!r} revision changed; expected "
                 f"{expected_revision}, found {graph.revision}"
             )
-        self.snapshots.append((graph_id, tag, graph))
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         self.trajectories.append((graph_id, split, trajectory))

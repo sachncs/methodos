@@ -30,12 +30,10 @@ import json
 import logging
 import math
 import os
-import re
 import sqlite3
 import tempfile
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -49,92 +47,21 @@ except ImportError:  # pragma: no cover - exercised by the production image
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.migrations import Migration, MigrationRunner
+from methodos.storage.contracts import (
+    BackupStore,
+    CorruptRecordError,
+    EvolutionEvent,
+    GraphAlreadyExistsError,
+    GraphRevisionConflictError,
+    RateLimiter,
+    Repository,
+    ScoredMatch,
+    StorageComponent,
+    Task,
+    Trajectory,
+)
 
 logger = logging.getLogger(__name__)
-
-
-# ----------------------------------------------------------------------------
-# Persistence-shape dataclasses (used by repo + evolution)
-# ----------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class Task:
-    """A task the agent must solve.
-
-    Attributes:
-        query: the user-facing task description.
-        expected: opaque expected outcome for scoring (callable, string,
-            dict, etc.). Caller-defined.
-    """
-
-    query: str
-    expected: Any = None
-
-
-@dataclass(frozen=True, slots=True)
-class Trajectory:
-    """A recorded agent trajectory on a task.
-
-    Attributes:
-        task: the task that was attempted.
-        steps: ((action, observation), ...) in order.
-        score: numeric outcome in [0.0, 1.0].
-    """
-
-    task: Task
-    steps: tuple[tuple[str, str], ...]
-    score: float
-
-
-@dataclass(frozen=True, slots=True)
-class EvolutionEvent:
-    """One durable decision made during an evolution run."""
-
-    graph_id: str
-    round_index: int
-    outcome: str
-    current_score: float
-    candidate_score: float | None
-    edit_count: int
-    created_at: float
-
-
-# ----------------------------------------------------------------------------
-# Protocol definitions
-# ----------------------------------------------------------------------------
-
-
-@runtime_checkable
-class Repository(Protocol):
-    """Async persistence interface for graphs + trajectories.
-
-    Implementations: `FilesystemRepository`, `SQLiteRepository`. The
-    Protocol is duck-typed; no ABCs.
-
-    `read_trajectories` is a non-async method that returns an async
-    iterator (the standard Python pattern for async iteration).
-    """
-
-    async def load_graph(self, graph_id: str) -> ProceduralGraph:
-        """Load the graph identified by `graph_id`."""
-        ...
-
-    async def save_graph(self, graph: ProceduralGraph) -> None:
-        """Persist `graph`, replacing any existing entry with the same id."""
-        ...
-
-    async def snapshot(self, graph_id: str, tag: str) -> None:
-        """Persist a tagged snapshot of the current state of `graph_id`."""
-        ...
-
-    async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
-        """Append `trajectory` to the named `split` for `graph_id`."""
-        ...
-
-    def read_trajectories(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
-        """Yield trajectories for `graph_id` from `split`, oldest first."""
-        ...
 
 
 @runtime_checkable
@@ -150,123 +77,6 @@ class VectorIndex(Protocol):
 
     def query(self, vector: list[float], k: int) -> list[ScoredMatch]:
         """Return up to `k` matches nearest to `vector` by cosine distance."""
-        ...
-
-
-@dataclass(frozen=True, slots=True)
-class ScoredMatch:
-    """One result of a `VectorIndex.query` call."""
-
-    key: str
-    score: float
-
-
-class GraphAlreadyExistsError(RuntimeError):
-    """Raised when an atomic graph creation finds an existing id."""
-
-
-class GraphRevisionConflictError(RuntimeError):
-    """Raised when a compare-and-swap graph update sees a stale revision."""
-
-
-class CorruptRecordError(RuntimeError):
-    """Raised when persisted JSON or SQLite graph data cannot be validated."""
-
-
-@runtime_checkable
-class AtomicRepository(Protocol):
-    """Optional repository capability for race-free graph creation."""
-
-    async def create_graph(self, graph: ProceduralGraph) -> None:
-        """Persist `graph`, failing if its id already exists."""
-        ...
-
-
-@runtime_checkable
-class VersionedRepository(Protocol):
-    """Optional capability for optimistic-concurrency graph updates."""
-
-    async def save_graph_if_revision(
-        self, graph: ProceduralGraph, expected_revision: int
-    ) -> ProceduralGraph:
-        """Save only when the stored revision equals the expected token."""
-        ...
-
-
-@runtime_checkable
-class SnapshotRepository(Protocol):
-    """Optional capability for reading and restoring named graph snapshots."""
-
-    async def snapshot_if_revision(
-        self,
-        graph_id: str,
-        tag: str,
-        *,
-        expected_revision: int,
-    ) -> None:
-        """Persist a snapshot only when the graph revision is unchanged."""
-        ...
-
-    async def restore_snapshot(
-        self,
-        graph_id: str,
-        tag: str,
-        *,
-        expected_revision: int | None = None,
-    ) -> ProceduralGraph:
-        """Restore a snapshot as a new graph revision."""
-        ...
-
-
-@runtime_checkable
-class EvolutionAuditRepository(Protocol):
-    """Optional capability for durable evolution decision history."""
-
-    async def append_evolution_event(self, event: EvolutionEvent) -> None:
-        """Append one immutable evolution decision."""
-        ...
-
-    def read_evolution_events(self, graph_id: str) -> AsyncIterator[EvolutionEvent]:
-        """Yield evolution decisions oldest first."""
-        ...
-
-
-@runtime_checkable
-class LifecycleRepository(Protocol):
-    """Optional capability for repositories with an async connection lifecycle."""
-
-    async def initialize(self) -> None:
-        """Open pools and validate the storage schema."""
-        ...
-
-    async def close(self) -> None:
-        """Close pools and release storage resources."""
-        ...
-
-
-@runtime_checkable
-class RateLimitRepository(Protocol):
-    """Optional capability for atomically shared request rate limits."""
-
-    async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
-        """Consume one request and return `(allowed, retry_after_seconds)`."""
-        ...
-
-
-@runtime_checkable
-class BackupRepository(Protocol):
-    """Optional capability for creating verified storage backups."""
-
-    async def backup_to(self, destination: Path) -> None:
-        """Create an atomic, integrity-checked backup at `destination`."""
-        ...
-
-    async def verify_backup(self, database_path: Path) -> None:
-        """Verify an existing backup's SQLite integrity and schema version."""
-        ...
-
-    async def restore_backup_to(self, source: Path, destination: Path) -> None:
-        """Restore a verified backup to a new database path without overwriting."""
         ...
 
 
@@ -289,13 +99,6 @@ class SilentVectorIndex:
 # ----------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------
-
-
-def validate_storage_component(value: str, *, field: str) -> str:
-    """Validate a user-controlled name before using it in a storage path."""
-    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is None:
-        raise ValueError(f"invalid {field}: {value!r}")
-    return value
 
 
 def _quarantine_file(path: Path) -> Path:
@@ -338,9 +141,15 @@ class FilesystemRepository:
             self._graph_locks[graph_id] = asyncio.Lock()
         return self._graph_locks[graph_id]
 
+    async def initialize(self) -> None:
+        """Do nothing: the root directory is created on construction."""
+
+    async def close(self) -> None:
+        """Do nothing: the filesystem backend holds no open resources."""
+
     def graph_dir(self, graph_id: str) -> Path:
         """Return the directory where artifacts for `graph_id` are stored."""
-        return self.root / "graphs" / validate_storage_component(graph_id, field="graph_id")
+        return self.root / "graphs" / StorageComponent.validate(graph_id, field="graph_id")
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
         """Load and return the graph identified by `graph_id`.
@@ -433,7 +242,7 @@ class FilesystemRepository:
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
         """Persist a tagged snapshot of `graph_id`'s current state."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         await self._snapshot_with_revision(graph_id, tag, expected_revision=None)
 
     async def snapshot_if_revision(
@@ -454,7 +263,7 @@ class FilesystemRepository:
         expected_revision: int | None,
     ) -> None:
         """Write one snapshot while holding the development repository lock."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         async with self._graph_lock(graph_id):
             graph = await self.load_graph(graph_id)
             if expected_revision is not None and graph.revision != expected_revision:
@@ -477,7 +286,7 @@ class FilesystemRepository:
         expected_revision: int | None = None,
     ) -> ProceduralGraph:
         """Restore a tagged snapshot while advancing the graph revision."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         current = await self.load_graph(graph_id)
         if expected_revision is not None and current.revision != expected_revision:
             raise GraphRevisionConflictError(
@@ -495,7 +304,7 @@ class FilesystemRepository:
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append `trajectory` to `graph_id`'s `split` log."""
-        validate_storage_component(split, field="split")
+        StorageComponent.validate(split, field="split")
         graph_dir = self.graph_dir(graph_id)
         traj_dir = graph_dir / "trajectories"
         traj_dir.mkdir(parents=True, exist_ok=True)
@@ -547,7 +356,7 @@ class FilesystemRepository:
 
     async def read_trajectories_impl(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
         """Yield trajectories for `graph_id` from `split`, oldest first."""
-        validate_storage_component(split, field="split")
+        StorageComponent.validate(split, field="split")
         path = self.graph_dir(graph_id) / "trajectories" / f"{split}.jsonl"
         if not path.exists():
             return
@@ -702,6 +511,12 @@ class SQLiteRepository:
             existing = conn.execute("SELECT version FROM schema_meta").fetchone()
             current_version = 0 if existing is None else int(existing["version"])
             SCHEMA_MIGRATIONS.apply_sqlite(conn, current_version)
+
+    async def initialize(self) -> None:
+        """Do nothing: the schema is applied on construction."""
+
+    async def close(self) -> None:
+        """Do nothing: every operation uses a short-lived connection."""
 
     async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
         """Atomically consume a request in a shared one-minute SQLite window."""
@@ -996,7 +811,7 @@ class SQLiteRepository:
         expected_revision: int | None,
     ) -> None:
         """Persist a snapshot inside one SQLite write transaction."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             await db.execute("PRAGMA foreign_keys = ON")
@@ -1035,7 +850,7 @@ class SQLiteRepository:
         expected_revision: int | None = None,
     ) -> ProceduralGraph:
         """Restore a tagged snapshot in one SQLite write transaction."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys = ON")
             await db.execute("PRAGMA busy_timeout = 5000")
@@ -1386,7 +1201,7 @@ class PostgresRepository:
         expected_revision: int | None,
     ) -> None:
         """Persist a snapshot in one Postgres transaction."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         pool = await self._get_pool()
         async with pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -1416,7 +1231,7 @@ class PostgresRepository:
         expected_revision: int | None = None,
     ) -> ProceduralGraph:
         """Restore a tagged snapshot in one Postgres transaction."""
-        validate_storage_component(tag, field="tag")
+        StorageComponent.validate(tag, field="tag")
         pool = await self._get_pool()
         async with pool.acquire() as conn, conn.transaction():
             current = await conn.fetchrow(
@@ -1453,7 +1268,7 @@ class PostgresRepository:
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append a trajectory, enforcing the graph foreign key."""
-        validate_storage_component(split, field="split")
+        StorageComponent.validate(split, field="split")
         pool = await self._get_pool()
         body = json.dumps(
             {
@@ -1511,7 +1326,7 @@ class PostgresRepository:
 
     async def read_trajectories_impl(self, graph_id: str, split: str) -> AsyncIterator[Trajectory]:
         """Yield trajectories oldest first using a server-side cursor."""
-        validate_storage_component(split, field="split")
+        StorageComponent.validate(split, field="split")
         pool = await self._get_pool()
         async with pool.acquire() as conn, conn.transaction():
             async for row in conn.cursor(
@@ -1661,25 +1476,22 @@ def build_repository() -> Repository:
 
 
 __all__ = [
-    "AtomicRepository",
+    "BackupStore",
     "CorruptRecordError",
-    "EvolutionAuditRepository",
     "EvolutionEvent",
     "FilesystemRepository",
     "GraphAlreadyExistsError",
     "GraphRevisionConflictError",
-    "LifecycleRepository",
     "PostgresRepository",
+    "RateLimiter",
     "Repository",
     "SQLiteRepository",
     "ScoredMatch",
     "SilentVectorIndex",
-    "SnapshotRepository",
     "SqliteVecIndex",
+    "StorageComponent",
     "Task",
     "Trajectory",
     "VectorIndex",
-    "VersionedRepository",
     "build_repository",
-    "validate_storage_component",
 ]

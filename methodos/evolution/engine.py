@@ -30,14 +30,7 @@ from methodos.evolution.rollout import (
     RolloutRunner,
 )
 from methodos.llm import LLMClient
-from methodos.storage import (
-    EvolutionAuditRepository,
-    EvolutionEvent,
-    Repository,
-    Task,
-    Trajectory,
-    VersionedRepository,
-)
+from methodos.storage import EvolutionEvent, Repository, Task, Trajectory
 
 logger = structlog.get_logger(__name__)
 
@@ -213,7 +206,7 @@ class EvolutionEngine:
         candidate_score: float | None,
         edits: Sequence[Edit],
     ) -> None:
-        """Log a round decision and persist it when the repository audits events.
+        """Log a round decision and persist it as an evolution event.
 
         Args:
             graph_id: Id of the graph being evolved.
@@ -232,21 +225,20 @@ class EvolutionEngine:
             candidate_score=candidate_score,
             edit_count=len(edits),
         )
-        if isinstance(self.repo, EvolutionAuditRepository):
-            await self.repo.append_evolution_event(
-                EvolutionEvent(
-                    graph_id=graph_id,
-                    round_index=round_index,
-                    outcome=outcome.value,
-                    current_score=current_score,
-                    candidate_score=candidate_score,
-                    edit_count=len(edits),
-                    created_at=time.time(),
-                )
+        await self.repo.append_evolution_event(
+            EvolutionEvent(
+                graph_id=graph_id,
+                round_index=round_index,
+                outcome=outcome.value,
+                current_score=current_score,
+                candidate_score=candidate_score,
+                edit_count=len(edits),
+                created_at=time.time(),
             )
+        )
 
     async def persist(self, graph: ProceduralGraph, *, expected_revision: int) -> ProceduralGraph:
-        """Save the retained graph, compare-and-swap when the repository is versioned.
+        """Save the retained graph with a compare-and-swap on its starting revision.
 
         Args:
             graph: Graph to save.
@@ -255,13 +247,7 @@ class EvolutionEngine:
         Returns:
             The saved graph.
         """
-        if isinstance(self.repo, VersionedRepository):
-            saved = await self.repo.save_graph_if_revision(
-                graph, expected_revision=expected_revision
-            )
-        else:
-            await self.repo.save_graph(graph)
-            saved = graph
+        saved = await self.repo.save_graph_if_revision(graph, expected_revision=expected_revision)
         logger.info("evolved_graph_saved", graph_id=saved.id, revision=saved.revision)
         return saved
 

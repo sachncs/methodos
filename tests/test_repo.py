@@ -16,7 +16,7 @@ import methodos.storage as repo_module
 from methodos.domain.schema import Node, ProceduralGraph
 from methodos.migrations import Migration, MigrationError, MigrationRunner
 from methodos.storage import (
-    BackupRepository,
+    BackupStore,
     CorruptRecordError,
     EvolutionEvent,
     FilesystemRepository,
@@ -32,7 +32,6 @@ from methodos.storage import (
     Trajectory,
     VectorIndex,
     build_repository,
-    validate_storage_component,
 )
 
 
@@ -750,7 +749,7 @@ class TestSQLiteRepository:
         backup_path = tmp_path / "backups" / "methodos.db"
         repository = SQLiteRepository(db_path=source_path)
         await repository.save_graph(make_graph("backup-graph"))
-        assert isinstance(repository, BackupRepository)
+        assert isinstance(repository, BackupStore)
         await repository.backup_to(backup_path)
         await repository.verify_backup(backup_path)
         restored = SQLiteRepository(db_path=backup_path)

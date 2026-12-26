@@ -59,18 +59,15 @@ from methodos.llm import (
     TokenPricing,
 )
 from methodos.storage import (
-    AtomicRepository,
     FilesystemRepository,
     GraphAlreadyExistsError,
     GraphRevisionConflictError,
     PostgresRepository,
-    RateLimitRepository,
+    RateLimiter,
     Repository,
-    SnapshotRepository,
     SQLiteRepository,
-    VersionedRepository,
+    StorageComponent,
     build_repository,
-    validate_storage_component,
 )
 
 logger = logging.getLogger(__name__)
@@ -584,7 +581,7 @@ def create_app(
         raise ValueError("METHODOS_MAX_BODY_BYTES must be positive")
     body_read_timeout = _positive_float("METHODOS_BODY_READ_TIMEOUT_SECONDS", 10.0)
     request_windows: defaultdict[str, deque[float]] = defaultdict(deque)
-    shared_rate_limiter = backend_repo if isinstance(backend_repo, RateLimitRepository) else None
+    shared_rate_limiter = backend_repo if isinstance(backend_repo, RateLimiter) else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -902,10 +899,7 @@ def create_app(
         stored = graph.model_copy(update={"id": storage_graph_id(tenant_id, graph.id)})
         with repository_tracer.start_as_current_span("methodos.repository.create_graph") as span:
             span.set_attribute("methodos.repository.backend", type(repo).__name__)
-            if isinstance(repo, AtomicRepository):
-                await repo.create_graph(stored)
-            else:
-                await repo.save_graph(stored)
+            await repo.create_graph(stored)
 
     def tenant_auth(request: Request) -> tuple[str, str]:
         """Authenticate a request and return `(tenant_id, api_key)`."""
@@ -1000,21 +994,10 @@ def create_app(
             new_graph = base.model_copy(update={"id": request.id})
         else:
             new_graph = ProceduralGraph(id=request.id)
-        if isinstance(repo, AtomicRepository):
-            try:
-                await create_scoped_graph(repo, tenant_id, new_graph)
-            except GraphAlreadyExistsError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-        else:
-            try:
-                await load_scoped_graph(repo, tenant_id, request.id)
-            except FileNotFoundError:
-                await create_scoped_graph(repo, tenant_id, new_graph)
-            else:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"graph {request.id!r} already exists",
-                )
+        try:
+            await create_scoped_graph(repo, tenant_id, new_graph)
+        except GraphAlreadyExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return new_graph
 
     @app.post(
@@ -1077,10 +1060,6 @@ def create_app(
             ) from None
         if expected_revision < 0:
             raise HTTPException(status_code=400, detail="If-Match must be non-negative")
-        if not isinstance(repo, VersionedRepository):
-            raise HTTPException(
-                status_code=501, detail="repository does not support versioned updates"
-            )
         try:
             stored_graph = graph.model_copy(
                 update={"id": storage_graph_id(request_tenant(http_request), graph_id)}
@@ -1117,8 +1096,6 @@ def create_app(
             ) from None
         if expected_revision < 0:
             raise HTTPException(status_code=400, detail="If-Match must be non-negative")
-        if not isinstance(repo, SnapshotRepository):
-            raise HTTPException(status_code=501, detail="repository does not support snapshots")
         try:
             restored = await repo.restore_snapshot(
                 storage_graph_id(request_tenant(http_request), graph_id),
@@ -1149,7 +1126,7 @@ def create_app(
         validate_graph_id(graph_id)
         require_role(http_request, "operator")
         try:
-            validate_storage_component(tag, field="tag")
+            StorageComponent.validate(tag, field="tag")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if if_match is None:
@@ -1162,8 +1139,6 @@ def create_app(
             ) from None
         if expected_revision < 0:
             raise HTTPException(status_code=400, detail="If-Match must be non-negative")
-        if not isinstance(repo, SnapshotRepository):
-            raise HTTPException(status_code=501, detail="repository does not support snapshots")
         try:
             await repo.snapshot_if_revision(
                 storage_graph_id(request_tenant(http_request), graph_id),
