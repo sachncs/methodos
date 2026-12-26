@@ -232,7 +232,8 @@ production-ready.
 6. The LLM client now enforces its timeout at the application boundary and
    preserves task cancellation, covered by a direct cancellation test. The
    service stops parsing an upload after `http.disconnect`, bounds each body
-   read with `METHODOS_BODY_READ_TIMEOUT_SECONDS`, and returns bounded `499`
+   read with `METHODOS_BODY_READ_TIMEOUT_SECONDS` and the whole body with
+   `METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS`, and returns bounded `499`
    or `408` envelopes for immediate and partial-body disconnects in ASGI tests;
    reverse-proxy disconnect propagation and timeout policy remain
    deployment-specific.

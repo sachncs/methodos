@@ -477,7 +477,7 @@ Pure-ASGI request hardening: body limits, rate limits, auth and telemetry.
 | `BufferedReceive` | class | `(receive: Receive, body: bytes)` | ASGI `receive` that replays a fully read body once, then delegates. |
 | `InMemoryRateLimiter` | class | `()` | Process-local sliding one-minute window per key. |
 | `ObservedSend` | class | `(send: Send, *, method: str, path: str, request_id: str, started_at: float, log_completion: bool)` | ASGI `send` that hardens and measures the response. |
-| `RequestHardeningMiddleware` | class | `(app: ASGIApp, *, authenticator: ApiKeyAuthenticator, rate_limiter: RateLimiter, errors: ErrorResponder, rate_limit_per_minute: int, max_body_bytes: int, body_read_timeout_seconds: float)` | ASGI middleware applying the service's request policy, inside CORS. |
+| `RequestHardeningMiddleware` | class | `(app: ASGIApp, *, authenticator: ApiKeyAuthenticator, rate_limiter: RateLimiter, errors: ErrorResponder, rate_limit_per_minute: int, max_body_bytes: int, body_read_timeout_seconds: float, body_read_total_timeout_seconds: float)` | ASGI middleware applying the service's request policy, inside CORS. |
 | `RequestRejectedError` | exception | `(status_code: int, detail: object, code: str, headers: Mapping[str, str] \| None = None)` | Signals that the middleware answers a request without the app. |
 
 ### `methodos.service.models`
@@ -534,7 +534,7 @@ Environment-driven configuration of the hosted service.
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
 | `EnvironmentReader` | dataclass | `(environ: Mapping[str, str])` | Typed accessors over a mapping of environment variables. |
-| `ServiceSettings` | dataclass | `(*, api_keys: tuple[str, ...] = (), tenant_keys: Mapping[str, str] = dict(), tenant_id: str = 'default', api_key_roles: ApiKeyRoles = ApiKeyRoles(), environment: str = 'development', rate_limit_per_minute: int = 0, max_body_bytes: int = 1024 * 1024, body_read_timeout_seconds: float = 10.0, cors_origins: tuple[str, ...] = ())` | Validated service configuration. |
+| `ServiceSettings` | dataclass | `(*, api_keys: tuple[str, ...] = (), tenant_keys: Mapping[str, str] = dict(), tenant_id: str = 'default', api_key_roles: ApiKeyRoles = ApiKeyRoles(), environment: str = 'development', rate_limit_per_minute: int = 0, max_body_bytes: int = 1024 * 1024, body_read_timeout_seconds: float = 10.0, body_read_total_timeout_seconds: float = 30.0, cors_origins: tuple[str, ...] = ())` | Validated service configuration. |
 | `TokenBudgetSettings` | dataclass | `(*, max_total_tokens: int \| None = None, max_input_tokens: int \| None = None, max_total_cost_usd: float \| None = None, input_cost_per_1k_usd: float \| None = None, output_cost_per_1k_usd: float \| None = None)` | Optional durable per-scope LLM token budget. |
 
 ## `methodos.storage`

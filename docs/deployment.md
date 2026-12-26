@@ -53,6 +53,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `METHODOS_RATE_LIMIT_PER_MINUTE` | `0` | requests per minute per client address (checked before authentication) and per authenticated API key; Postgres and SQLite use shared windows, filesystem remains per-process; `0` disables it. Behind a reverse proxy, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` so the client address is the caller's |
 | `METHODOS_MAX_BODY_BYTES` | `1048576` | maximum streamed HTTP request body size; oversized requests return `413` |
 | `METHODOS_BODY_READ_TIMEOUT_SECONDS` | `10` | maximum wait for each request-body chunk; slow clients receive `408` |
+| `METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS` | `30` | maximum time to receive the whole request body, so a client cannot trickle chunks to hold a connection; slow uploads receive `408` |
 | `METHODOS_CORS_ORIGINS` | — | comma-separated browser origins (`https://app.example.com`); wildcards are rejected |
 | `METHODOS_LOG_LEVEL` | `INFO` | minimum log level (`DEBUG`, `INFO`, `WARNING`, ...); `methodos -v` forces `DEBUG` |
 | `METHODOS_LOG_FORMAT` | `console` | `console` for key-value text or `json` for one JSON object per line |

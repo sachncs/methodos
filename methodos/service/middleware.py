@@ -2,7 +2,7 @@
 
 `RequestHardeningMiddleware` wraps the application, inside CORS. For
 every HTTP request it assigns a correlation id, reads the body under a size
-limit and per-chunk deadline, applies the rate limit and authentication to
+limit, a per-chunk deadline and a total deadline, applies the rate limit and authentication to
 non-public paths, and adds security headers, metrics and a completion log to
 every response it lets through or produces.
 """
@@ -92,25 +92,35 @@ class BufferedReceive:
         self.replayed = False
 
     @classmethod
-    async def read(cls, receive: Receive, *, max_bytes: int, timeout: float) -> BufferedReceive:
-        """Read the whole request body under a size limit and deadline.
+    async def read(
+        cls, receive: Receive, *, max_bytes: int, timeout: float, total_timeout: float
+    ) -> BufferedReceive:
+        """Read the whole request body under a size limit and two deadlines.
+
+        The per-message deadline catches stalled clients; the total deadline
+        stops a client that trickles a small chunk just before each
+        per-message deadline from holding the connection indefinitely.
 
         Args:
             receive: The server's `receive` callable.
             max_bytes: Largest accepted body.
             timeout: Deadline in seconds for each received message.
+            total_timeout: Deadline in seconds for the whole body.
 
         Returns:
             A receive callable that replays the body.
 
         Raises:
-            RequestRejectedError: 408 when a message times out, 499 when the client
-                disconnects, 413 when the body exceeds `max_bytes`.
+            RequestRejectedError: 408 when a message or the whole body times
+                out, 499 when the client disconnects, 413 when the body
+                exceeds `max_bytes`.
         """
         body = bytearray()
+        deadline = time.monotonic() + total_timeout
         while True:
+            remaining = deadline - time.monotonic()
             try:
-                message = await asyncio.wait_for(receive(), timeout)
+                message = await asyncio.wait_for(receive(), min(timeout, remaining))
             except TimeoutError:
                 raise RequestRejectedError(
                     408, "request body read timed out", "request_timeout"
@@ -288,6 +298,7 @@ class RequestHardeningMiddleware:
             per API key; 0 disables.
         max_body_bytes: Largest accepted request body.
         body_read_timeout_seconds: Deadline for each request-body message.
+        body_read_total_timeout_seconds: Deadline for the whole request body.
         PUBLIC_PATHS: Paths exempt from rate limits and authentication.
     """
 
@@ -305,6 +316,7 @@ class RequestHardeningMiddleware:
         rate_limit_per_minute: int,
         max_body_bytes: int,
         body_read_timeout_seconds: float,
+        body_read_total_timeout_seconds: float,
     ) -> None:
         """Initialize the middleware.
 
@@ -316,6 +328,7 @@ class RequestHardeningMiddleware:
             rate_limit_per_minute: Requests per minute per client; 0 disables.
             max_body_bytes: Largest accepted request body.
             body_read_timeout_seconds: Deadline for each request-body message.
+            body_read_total_timeout_seconds: Deadline for the whole request body.
         """
         self.app = app
         self.authenticator = authenticator
@@ -324,6 +337,7 @@ class RequestHardeningMiddleware:
         self.rate_limit_per_minute = rate_limit_per_minute
         self.max_body_bytes = max_body_bytes
         self.body_read_timeout_seconds = body_read_timeout_seconds
+        self.body_read_total_timeout_seconds = body_read_total_timeout_seconds
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Apply the request policy, then call the application.
@@ -414,7 +428,10 @@ class RequestHardeningMiddleware:
         """
         self.check_declared_length(request)
         buffered = await BufferedReceive.read(
-            receive, max_bytes=self.max_body_bytes, timeout=self.body_read_timeout_seconds
+            receive,
+            max_bytes=self.max_body_bytes,
+            timeout=self.body_read_timeout_seconds,
+            total_timeout=self.body_read_total_timeout_seconds,
         )
         if request.url.path in self.PUBLIC_PATHS:
             return buffered

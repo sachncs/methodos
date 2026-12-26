@@ -166,6 +166,7 @@ class ApiApplication:
             rate_limit_per_minute=self.settings.rate_limit_per_minute,
             max_body_bytes=self.settings.max_body_bytes,
             body_read_timeout_seconds=self.settings.body_read_timeout_seconds,
+            body_read_total_timeout_seconds=self.settings.body_read_total_timeout_seconds,
         )
         # Added last, so outermost: CORS answers preflights before the API-key
         # check and adds its headers to the hardening middleware's rejections.

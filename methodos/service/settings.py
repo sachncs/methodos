@@ -246,6 +246,7 @@ class ServiceSettings:
         rate_limit_per_minute: Requests per minute per client; 0 disables.
         max_body_bytes: Largest accepted request body.
         body_read_timeout_seconds: Deadline for each request-body chunk.
+        body_read_total_timeout_seconds: Deadline for the whole request body.
         cors_origins: Browser origins allowed by CORS.
     """
 
@@ -257,6 +258,7 @@ class ServiceSettings:
     rate_limit_per_minute: int = 0
     max_body_bytes: int = 1024 * 1024
     body_read_timeout_seconds: float = 10.0
+    body_read_total_timeout_seconds: float = 30.0
     cors_origins: tuple[str, ...] = ()
 
     @classmethod
@@ -298,6 +300,9 @@ class ServiceSettings:
         if max_body_bytes <= 0:
             raise ValueError("METHODOS_MAX_BODY_BYTES must be positive")
         body_read_timeout = reader.positive_float("METHODOS_BODY_READ_TIMEOUT_SECONDS", 10.0)
+        body_read_total_timeout = reader.positive_float(
+            "METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS", 30.0
+        )
         cors_origins = RequestValidator.cors_origins(
             reader.items("METHODOS_CORS_ORIGINS"),
             authenticated=bool(api_keys or tenant_keys),
@@ -311,6 +316,7 @@ class ServiceSettings:
             rate_limit_per_minute=rate_limit,
             max_body_bytes=max_body_bytes,
             body_read_timeout_seconds=body_read_timeout,
+            body_read_total_timeout_seconds=body_read_total_timeout,
             cors_origins=cors_origins,
         )
 

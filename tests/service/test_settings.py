@@ -71,6 +71,7 @@ class TestServiceSettings:
                 "METHODOS_RATE_LIMIT_PER_MINUTE": "5",
                 "METHODOS_MAX_BODY_BYTES": "64",
                 "METHODOS_BODY_READ_TIMEOUT_SECONDS": "2.5",
+                "METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS": "7.5",
                 "METHODOS_CORS_ORIGINS": "https://console.example",
             }
         )
@@ -80,6 +81,7 @@ class TestServiceSettings:
         assert settings.rate_limit_per_minute == 5
         assert settings.max_body_bytes == 64
         assert settings.body_read_timeout_seconds == 2.5
+        assert settings.body_read_total_timeout_seconds == 7.5
         assert settings.cors_origins == ("https://console.example",)
         assert settings.api_key_roles.for_key(key) == frozenset({"operator"})
         assert settings.authenticated
@@ -115,6 +117,10 @@ class TestServiceSettings:
             ({"METHODOS_RATE_LIMIT_PER_MINUTE": "-1"}, "must be non-negative"),
             ({"METHODOS_MAX_BODY_BYTES": "0"}, "METHODOS_MAX_BODY_BYTES must be positive"),
             ({"METHODOS_BODY_READ_TIMEOUT_SECONDS": "0"}, "must be a positive number"),
+            (
+                {"METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS": "nan"},
+                "METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS must be a positive number",
+            ),
             ({"METHODOS_CORS_ORIGINS": "https://console.example/path"}, "invalid CORS origin"),
             ({"METHODOS_TENANT_ID": "bad tenant"}, "tenant identifier pattern"),
             ({"METHODOS_API_KEY_ROLES": "ghost=reader"}, "not configured"),

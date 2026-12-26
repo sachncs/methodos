@@ -197,7 +197,7 @@ sequenceDiagram
     participant L as LLMClient
     C->>M: HTTP request
     M->>M: request_id from x-request-id, bind structlog context
-    M->>M: check content-length, BufferedReceive.read (size limit, per-chunk timeout)
+    M->>M: check content-length, BufferedReceive.read (size limit, per-chunk and total timeouts)
     alt public path (/health, /ready, /metrics, /docs, /openapi.json, /redoc)
         M->>H: forward
     else protected path

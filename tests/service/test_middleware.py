@@ -42,6 +42,17 @@ class RecordingApp:
         await send({"type": "app.called", "scope": scope["type"]})
 
 
+class TricklingReceive:
+    """ASGI `receive` that sends one byte per interval and never finishes."""
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+
+    async def __call__(self) -> Message:
+        await asyncio.sleep(self.interval)
+        return {"type": "http.request", "body": b"x", "more_body": True}
+
+
 class TestBufferedReceive:
     async def test_replays_body_once_then_delegates(self) -> None:
         receive = ScriptedReceive(
@@ -49,26 +60,35 @@ class TestBufferedReceive:
             {"type": "http.request", "body": b"cd", "more_body": False},
             {"type": "http.disconnect"},
         )
-        buffered = await BufferedReceive.read(receive, max_bytes=4, timeout=1.0)
+        buffered = await BufferedReceive.read(receive, max_bytes=4, timeout=1.0, total_timeout=5.0)
         assert await buffered() == {"type": "http.request", "body": b"abcd", "more_body": False}
         assert await buffered() == {"type": "http.disconnect"}
 
     async def test_ignores_non_bytes_chunks(self) -> None:
         receive = ScriptedReceive({"type": "http.request", "body": None, "more_body": False})
-        buffered = await BufferedReceive.read(receive, max_bytes=4, timeout=1.0)
+        buffered = await BufferedReceive.read(receive, max_bytes=4, timeout=1.0, total_timeout=5.0)
         assert buffered.body == b""
 
     async def test_rejects_oversized_body(self) -> None:
         receive = ScriptedReceive({"type": "http.request", "body": b"abcde", "more_body": False})
         with pytest.raises(RequestRejectedError) as raised:
-            await BufferedReceive.read(receive, max_bytes=4, timeout=1.0)
+            await BufferedReceive.read(receive, max_bytes=4, timeout=1.0, total_timeout=5.0)
         assert raised.value.status_code == 413
         assert raised.value.code == "request_too_large"
+
+    async def test_rejects_body_trickled_past_total_deadline(self) -> None:
+        receive = TricklingReceive(interval=0.02)
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(RequestRejectedError) as raised:
+            await BufferedReceive.read(receive, max_bytes=1024, timeout=0.5, total_timeout=0.2)
+        assert raised.value.status_code == 408
+        assert raised.value.code == "request_timeout"
+        assert asyncio.get_running_loop().time() - started < 0.5
 
     async def test_rejects_disconnect(self) -> None:
         receive = ScriptedReceive({"type": "http.disconnect"})
         with pytest.raises(RequestRejectedError) as raised:
-            await BufferedReceive.read(receive, max_bytes=4, timeout=1.0)
+            await BufferedReceive.read(receive, max_bytes=4, timeout=1.0, total_timeout=5.0)
         assert raised.value.status_code == 499
 
 
@@ -280,6 +300,7 @@ class TestRequestHardening(ServiceTestCase):
             rate_limit_per_minute=0,
             max_body_bytes=10,
             body_read_timeout_seconds=1.0,
+            body_read_total_timeout_seconds=5.0,
         )
 
         await middleware({"type": "websocket"}, ScriptedReceive(), recorder)
