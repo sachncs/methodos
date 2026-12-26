@@ -77,6 +77,23 @@ class LosingStore(SQLiteEvolutionJobStore):
         raise JobLeaseLostError("simulated lease loss")
 
 
+class FlakyRenewalStore(SQLiteEvolutionJobStore):
+    """Store whose first `failures` lease renewals fail with a storage error."""
+
+    def __init__(self, database_path: Path, *, failures: int) -> None:
+        super().__init__(database_path)
+        self.failures = failures
+        self.renewal_calls = 0
+
+    async def renew_lease(
+        self, job_id: str, lease_token: str, *, lease_seconds: float
+    ) -> EvolutionJob:
+        self.renewal_calls += 1
+        if self.renewal_calls <= self.failures:
+            raise sqlite3.OperationalError("database is locked")
+        return await super().renew_lease(job_id, lease_token, lease_seconds=lease_seconds)
+
+
 class UnavailableCancellationStore(SQLiteEvolutionJobStore):
     """Store that fails to persist the `cancelled` status."""
 
@@ -435,6 +452,27 @@ class TestEvolutionJobWorker(JobStoreFixtures):
         worker = EvolutionJobWorker(losing_store, SlowExecutor(1), lease_seconds=0.03)
         with pytest.raises(JobLeaseLostError):
             await worker.run_once()
+
+    async def test_worker_retries_transient_lease_renewal_errors(self, tmp_path: Path) -> None:
+        store = FlakyRenewalStore(tmp_path / "jobs.db", failures=1)
+        job = await store.create_or_get(graph_id="graph-flaky", k_rounds=1, idempotency_key=None)
+        worker = EvolutionJobWorker(store, SlowExecutor(0.8, require_lease=True), lease_seconds=0.6)
+        assert await worker.run_once()
+        completed = await store.get(job.job_id)
+        assert completed is not None
+        assert completed.status == "succeeded"
+        assert completed.attempt_count == 1
+        assert store.renewal_calls >= 3
+
+    async def test_worker_gives_up_renewal_before_the_lease_expires(self, tmp_path: Path) -> None:
+        store = FlakyRenewalStore(tmp_path / "jobs.db", failures=1_000_000)
+        await store.create_or_get(graph_id="graph-outage", k_rounds=1, idempotency_key=None)
+        worker = EvolutionJobWorker(store, SlowExecutor(5), lease_seconds=0.6)
+        started = time.monotonic()
+        with pytest.raises(JobLeaseLostError) as raised:
+            await worker.run_once()
+        assert time.monotonic() - started < 0.6
+        assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
 
     async def test_worker_records_failure_and_cancellation(
         self,

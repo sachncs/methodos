@@ -107,26 +107,75 @@ class EvolutionJobWorker:
     async def renew_lease(self, job: EvolutionJob) -> None:
         """Renew the lease of `job` until cancelled or ownership is lost.
 
+        A failed renewal is retried on the next interval while the lease is
+        still live, so a transient storage error does not abandon a healthy
+        job. Renewal stops only when the store reports the lease lost or when
+        the lease would expire before the next attempt.
+
         Args:
             job: The claimed job whose lease is renewed.
 
         Raises:
-            JobLeaseLostError: If the store reports that the lease was lost.
+            JobLeaseLostError: If the store reports that the lease was lost,
+                or renewal kept failing until the lease was about to expire.
         """
         if job.lease_token is None:
             return
         interval = max(0.01, min(1.0, self.lease_seconds / 3))
+        expires_at = job.lease_expires_at or time.time() + self.lease_seconds
         while True:
             self.last_heartbeat = time.time()
             await asyncio.sleep(interval)
             self.last_heartbeat = time.time()
-            with job_tracer.start_as_current_span("methodos.job.renew_lease") as span:
-                span.set_attribute("methodos.job_id", job.job_id)
-                await self.store.renew_lease(
+            expires_at = await self.renew_once(job, job.lease_token, expires_at, interval)
+
+    async def renew_once(
+        self, job: EvolutionJob, lease_token: str, expires_at: float, interval: float
+    ) -> float:
+        """Attempt one lease renewal, tolerating transient storage errors.
+
+        Args:
+            job: The claimed job whose lease is renewed.
+            lease_token: Fencing token of the current lease.
+            expires_at: Expiry of the lease as last confirmed by the store.
+            interval: Seconds until the next renewal attempt.
+
+        Returns:
+            The lease expiry after this attempt: the renewed expiry on
+            success, or the unchanged `expires_at` after a retryable error.
+
+        Raises:
+            JobLeaseLostError: If the store reports that the lease was lost,
+                or the renewal failed and the lease expires before the next
+                attempt.
+        """
+        with job_tracer.start_as_current_span("methodos.job.renew_lease") as span:
+            span.set_attribute("methodos.job_id", job.job_id)
+            try:
+                renewed = await self.store.renew_lease(
                     job.job_id,
-                    job.lease_token,
+                    lease_token,
                     lease_seconds=self.lease_seconds,
                 )
+            except JobLeaseLostError:
+                raise
+            except Exception as exc:
+                if time.time() + interval >= expires_at:
+                    logger.error(
+                        "evolution_job_lease_renewal_exhausted",
+                        job_id=job.job_id,
+                        error=type(exc).__name__,
+                    )
+                    raise JobLeaseLostError(
+                        f"lease renewal failed until expiry for evolution job {job.job_id!r}"
+                    ) from exc
+                logger.warning(
+                    "evolution_job_lease_renewal_failed",
+                    job_id=job.job_id,
+                    error=type(exc).__name__,
+                )
+                return expires_at
+        return renewed.lease_expires_at or time.time() + self.lease_seconds
 
     async def heartbeat(self) -> None:
         """Refresh worker liveness until cancelled while a non-leased job runs."""
