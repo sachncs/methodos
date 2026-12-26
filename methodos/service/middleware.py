@@ -159,6 +159,7 @@ class ObservedSend:
         request_id: Correlation id echoed in `x-request-id`.
         started_at: `time.perf_counter()` at request start.
         log_completion: Whether to log `http_request_completed`.
+        started: Whether the response start has been sent.
         SECURITY_HEADERS: Browser-security headers added to every response.
     """
 
@@ -195,10 +196,12 @@ class ObservedSend:
         self.request_id = request_id
         self.started_at = started_at
         self.log_completion = log_completion
+        self.started = False
 
     async def __call__(self, message: Message) -> None:
         """Forward `message`, decorating and measuring the response start."""
         if message["type"] == "http.response.start":
+            self.started = True
             headers = MutableHeaders(scope=message)
             headers["x-request-id"] = self.request_id
             for name, value in self.SECURITY_HEADERS.items():
@@ -367,6 +370,11 @@ class RequestHardeningMiddleware:
     ) -> None:
         """Admit the request and run the application, or answer the rejection.
 
+        An exception the application raises before starting its response is
+        answered here with the 500 envelope, so the response carries the
+        correlation and security headers and is counted and logged with the
+        request context still bound.
+
         Args:
             request: The incoming request.
             receive: The server's `receive` callable.
@@ -411,7 +419,13 @@ class RequestHardeningMiddleware:
             span.set_attribute("http.request.method", request.method)
             span.set_attribute("url.path", request.url.path)
             span.set_attribute("methodos.request_id", request_id)
-            await self.app(scope, buffered, observed_send)
+            try:
+                await self.app(scope, buffered, observed_send)
+            except Exception as exc:
+                if observed_send.started:
+                    raise
+                response = await self.errors.unhandled(request, exc)
+                await response(scope, buffered, observed_send)
 
     async def admit(self, request: Request, receive: Receive) -> BufferedReceive:
         """Read the body and enforce rate limits and authentication.

@@ -215,7 +215,10 @@ sequenceDiagram
 
 A rejection (413, 408, 429, 401, 403) never reaches the routes.
 `ErrorResponder` writes it in the same error envelope (`detail`, `code`,
-`request_id`) that the routes use.
+`request_id`) that the routes use. An unexpected exception from a route is
+caught by the middleware too and answered with a `500` `internal_error`
+envelope, so it carries the same headers, metrics and completion log, and
+`request_failed_unexpectedly` is logged with the request context.
 
 The routes are bound methods registered with `add_api_route`:
 

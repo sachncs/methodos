@@ -7,8 +7,11 @@ from collections import deque
 from collections.abc import Iterator
 
 import pytest
+import structlog
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from starlette.types import Message, Receive, Scope, Send
+from structlog.testing import capture_logs
 
 from methodos.service import (
     ApiApplication,
@@ -32,6 +35,7 @@ from tests.service.support import (
     ServiceTestCase,
     SlowReceive,
 )
+from tests.support.base import MethodosTestCase
 
 
 class RecordingApp:
@@ -408,3 +412,73 @@ class TestCorsWithAuthentication(ServiceTestCase):
         )
         assert too_large.status_code == 413
         assert too_large.headers["access-control-allow-origin"] == self.ORIGIN
+
+
+class ExplodingRoute:
+    """Route handler that fails with an unexpected exception."""
+
+    async def __call__(self) -> None:
+        raise RuntimeError("route exploded")
+
+
+class TestUnhandledRouteErrors(ServiceTestCase, MethodosTestCase):
+    KEY = "tenant-key-0123456789abcdef"
+
+    def test_unhandled_error_is_observed_by_the_middleware(
+        self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("METHODOS_TENANT_KEYS", f"acme:{self.KEY}")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM()).build()
+        app.add_api_route("/v1/explode", ExplodingRoute(), methods=["GET"])
+        before = REGISTRY.get_sample_value(
+            "methodos_http_requests_total", {"method": "GET", "status": "500"}
+        )
+        with (
+            capture_logs(processors=[structlog.contextvars.merge_contextvars]) as entries,
+            TestClient(app) as test_client,
+        ):
+            response = test_client.get(
+                "/v1/explode", headers={"x-api-key": self.KEY, "x-request-id": "boom-1"}
+            )
+        assert response.status_code == 500
+        assert response.json() == {
+            "detail": "internal server error",
+            "code": "internal_error",
+            "request_id": "boom-1",
+        }
+        assert response.headers["x-request-id"] == "boom-1"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        after = REGISTRY.get_sample_value(
+            "methodos_http_requests_total", {"method": "GET", "status": "500"}
+        )
+        assert (after or 0) - (before or 0) == 1
+        failures = [entry for entry in entries if entry["event"] == "request_failed_unexpectedly"]
+        assert [entry["tenant_id"] for entry in failures] == ["acme"]
+        completed = [entry for entry in entries if entry["event"] == "http_request_completed"]
+        assert [entry["status_code"] for entry in completed] == [500]
+
+    async def test_error_after_response_start_propagates(self) -> None:
+        middleware = RequestHardeningMiddleware(
+            StartedThenExplodingApp(),
+            authenticator=ApiKeyAuthenticator(),
+            rate_limiter=InMemoryRateLimiter(),
+            errors=ErrorResponder(),
+            rate_limit_per_minute=0,
+            max_body_bytes=10,
+            body_read_timeout_seconds=1.0,
+            body_read_total_timeout_seconds=5.0,
+        )
+        recorder = RecordingSend()
+        receive = ScriptedReceive({"type": "http.request", "body": b"", "more_body": False})
+        with pytest.raises(RuntimeError, match="stream broke"):
+            await middleware(AsgiExchange.post_scope("/v1/stream"), receive, recorder)
+        assert [message["type"] for message in recorder.messages] == ["http.response.start"]
+
+
+class StartedThenExplodingApp:
+    """ASGI app that starts a response and then fails."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        del scope, receive
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        raise RuntimeError("stream broke")
