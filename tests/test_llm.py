@@ -890,13 +890,32 @@ class TestLiteLLMClientComplete:
         with pytest.raises(LLMError, match="exceeded its total timeout"):
             await client.complete(system="s", user="u")
 
+    async def test_provider_hang_counts_as_a_breaker_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A provider that never answers opens the circuit like any other failure."""
+        self.install(monkeypatch, BlockingCompletion())
+        breaker = InMemoryCircuitBreaker(failure_threshold=1, recovery_seconds=60.0)
+        client = LiteLLMClient(
+            model="gpt-4o-mini", timeout_seconds=0.01, max_retries=0, circuit_breaker=breaker
+        )
+        with pytest.raises(LLMError, match="exceeded its total timeout"):
+            await client.complete(system="s", user="u")
+        assert breaker.failure_count == 1
+        with pytest.raises(CircuitOpenError):
+            await client.complete(system="s", user="u")
+
     async def test_propagates_cancellation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Request cancellation must stop an in-flight provider call immediately."""
         blocking = BlockingCompletion()
         self.install(monkeypatch, blocking)
-        client = LiteLLMClient(model="gpt-4o-mini", timeout_seconds=60.0, max_retries=0)
+        breaker = RecordingBreaker()
+        client = LiteLLMClient(
+            model="gpt-4o-mini", timeout_seconds=60.0, max_retries=0, circuit_breaker=breaker
+        )
         task = asyncio.create_task(client.complete(system="s", user="u"))
         await blocking.started.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert breaker.failures == 0, "a caller's cancellation is not a provider failure"

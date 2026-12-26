@@ -186,11 +186,54 @@ class LiteLLMClient:
         if self.budget is not None:
             await self.budget.close()
 
-    async def complete_with_retries(self, kwargs: dict[str, Any]) -> str:
+    async def dispatch(
+        self, kwargs: dict[str, Any], *, attempt: int, window: asyncio.Timeout
+    ) -> Any:
+        """Send one provider attempt, counting a hang cut off by the deadline.
+
+        When the total timeout expires while the provider has not answered,
+        the attempt is recorded as a circuit-breaker failure before the
+        cancellation propagates, so a hanging provider opens the circuit. A
+        caller's own cancellation is not a provider failure and is not
+        recorded.
+
+        Args:
+            kwargs: Keyword arguments for `litellm.acompletion`.
+            attempt: Zero-based attempt index.
+            window: The request's total-timeout context.
+
+        Returns:
+            The provider response.
+
+        Raises:
+            asyncio.CancelledError: If the request is cancelled or its total
+                timeout expires during the attempt.
+        """
+        try:
+            with llm_tracer.start_as_current_span("methodos.llm.attempt") as span:
+                span.set_attribute("methodos.llm.model", self.model)
+                span.set_attribute("methodos.llm.attempt", attempt + 1)
+                return await litellm.acompletion(**kwargs)
+        except asyncio.CancelledError:
+            if window.expired():
+                LLM_ATTEMPTS.labels(self.model, "failed").inc()
+                logger.warning(
+                    "llm_attempt_failed",
+                    model=self.model,
+                    attempt=attempt + 1,
+                    total_attempts=self.retry_policy.total_attempts,
+                    error_type="TimeoutError",
+                    retryable=False,
+                )
+                await asyncio.shield(self.circuit_breaker.record_failure_async())
+            raise
+
+    async def complete_with_retries(self, kwargs: dict[str, Any], window: asyncio.Timeout) -> str:
         """Execute provider attempts within the caller's total timeout.
 
         Args:
             kwargs: Keyword arguments for `litellm.acompletion`.
+            window: The request's total-timeout context.
 
         Returns:
             The assistant text.
@@ -214,10 +257,7 @@ class LiteLLMClient:
                 total_attempts=total_attempts,
             )
             try:
-                with llm_tracer.start_as_current_span("methodos.llm.attempt") as span:
-                    span.set_attribute("methodos.llm.model", self.model)
-                    span.set_attribute("methodos.llm.attempt", attempt + 1)
-                    response = await litellm.acompletion(**kwargs)
+                response = await self.dispatch(kwargs, attempt=attempt, window=window)
                 content = response["choices"][0]["message"]["content"]
                 if not isinstance(content, str):
                     raise LLMError(
@@ -346,8 +386,8 @@ class LiteLLMClient:
             }
 
         try:
-            async with asyncio.timeout(self.timeout):
-                return await self.complete_with_retries(kwargs)
+            async with asyncio.timeout(self.timeout) as window:
+                return await self.complete_with_retries(kwargs, window)
         except TimeoutError as exc:
             LLM_ATTEMPTS.labels(self.model, "timeout").inc()
             logger.warning("llm_request_timed_out", model=self.model, timeout_seconds=self.timeout)
