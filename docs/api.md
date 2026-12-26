@@ -1,382 +1,656 @@
 # API Reference
 
-This document covers the public API. Everything not listed here is
-implementation detail and may change.
-
-## Error envelope
-
-Every API failure uses the same JSON shape and includes the request
-correlation identifier:
-
-```json
-{
-  "detail": "graph not found",
-  "code": "not_found",
-  "request_id": "7a6d..."
-}
-```
-
-`code` is stable for clients (`invalid_request`, `unauthorized`,
-`not_found`, `conflict`, `rate_limited`, `unavailable`,
-`not_implemented`, `request_failed`, or `internal_error`). Validation
-failures use a list in `detail`; internal errors never expose exception
-messages or storage paths.
-
-Requests whose declared body exceeds `METHODOS_MAX_BODY_BYTES` return `413`
-with code `request_too_large`. Deployments should also enforce an equivalent
-limit at the reverse proxy for chunked or streamed request bodies.
-
-Graphs expose a non-negative `revision`. `PUT /v1/graphs/{graph_id}` uses
-an integer `If-Match` header as a compare-and-swap token and returns `409`
-when another writer has committed a newer revision. Clients should reload
-the graph and retry their edit rather than blindly overwriting it.
-
-When `METHODOS_TENANT_KEYS` is configured, clients authenticate with their
-tenant's `X-API-Key`. The service derives the tenant from the key and scopes
-graph storage to that tenant; `X-Tenant-ID`, if supplied, must match it.
-
-## `methodos.domain.schema` — Data Models
-
-```python
-from methodos.domain.schema import (
-    Relation,  # LEADS_TO, REQUIRES, REPLACES (StrEnum)
-    Attribute,  # condition, guidance, pitfalls (all required, max 2000 chars)
-    Node,  # id (pattern), description
-    Edge,  # src, dst (≠ src), relation, attribute
-    ProceduralGraph,  # id, revision, schema_version=1, nodes, edges, terminal_ids, metadata
-    Edit,  # discriminated union over 5 variants
-    EditAddNode,  # kind="add_node", node: Node
-    EditDeleteNode,  # kind="delete_node", node_id: str
-    EditAddEdge,  # kind="add_edge", edge: Edge
-    EditDeleteEdge,  # kind="delete_edge", src, dst, relation
-    EditUpdateAttr,  # kind="update_attr", src, dst, relation, attribute
-)
-```
-
-All models use `ConfigDict(extra="forbid")`. `ProceduralGraph` uses
-`validate_assignment=True` so attribute reassignment re-runs validators.
-
-## `methodos.domain.graph` — Algorithms
-
-```python
-def match_node(action_name: str, nodes: dict[str, Node]) -> str | None
-def neighborhood(graph, node_id, *, h: int = 2) -> ProceduralGraph
-def validate(graph, *, allow_cycles: bool = False) -> list[StructuralIssue]
-def apply_edits(graph, edits: Sequence[Edit]) -> ProceduralGraph
-def has_path_to(graph, src, targets) -> bool
-def has_reachable_terminal(graph, node_id) -> bool
-def apply_single_edit(graph, edit) -> ProceduralGraph
-def adjacency(graph) -> dict[str, list[str]]
-def infer_terminals(graph) -> set[str]
-def has_cycle(graph) -> bool
-```
-
-`StructuralIssue` is a dataclass with `code`, `message`, `node_id`.
-
-## `methodos.llm` — LLM Client
-
-```python
-class LLMClient(Protocol):
-    async def complete(
-        self, *,
-        system: str,
-        user: str,
-        json_schema: type[BaseModel] | None = None,
-        temperature: float = 0.0,
-    ) -> str: ...
-
-class LiteLLMClient:
-    def __init__(
-        self, *,
-        model: str,
-        api_key: str | None = None,
-        api_base: str | None = None,
-        timeout_seconds: float = 60.0,
-        max_retries: int = 3,
-    ) -> None: ...
-    async def complete(...) -> str: ...
-
-class LLMError(RuntimeError): ...
-
-def is_retryable_provider_error(exc: Exception) -> bool: ...
-```
-
-`timeout_seconds` is the total deadline for one `complete` call, including
-transient retries and backoff; cancellation from the caller is propagated.
-
-## `methodos.guidance` — Guidance Generation
-
-```python
-GUIDANCE_SYSTEM_PROMPT: str  # Ψ prompt (paper §3.2)
-
-def format_graph_for_prompt(graph: ProceduralGraph) -> str
-def format_trajectory_window(trajectory: Iterable[tuple[str, str]], window: int) -> str
-async def generate_guidance(
-    *,
-    llm: LLMClient,
-    graph: ProceduralGraph,
-    query: str,
-    trajectory: Iterable[tuple[str, str]],
-    window: int = 3,
-) -> str: ...
-```
-
-## `methodos.adapter` — Runtime Adapter
-
-```python
-@dataclass(frozen=True, slots=True)
-class AgentState:
-    query: str
-    trajectory: tuple[tuple[str, str], ...]
-    context: str
-
-
-class Solver(Protocol):
-    async def step(self, state: AgentState) -> str: ...
-
-
-class GuidanceCache:
-    def __init__(self, max_size: int = 256) -> None: ...
-    def get(self, key) -> str | None: ...
-    def put(self, key, value) -> None: ...
-    def clear(self) -> None: ...
-    def __len__(self) -> int: ...
-
-
-class PGAdapter:
-    def __init__(
-        self,
-        *,
-        solver: Solver,
-        graph: ProceduralGraph,
-        llm: LLMClient,
-        guidance_hops: int = 2,
-        trajectory_window: int = 3,
-        cache: GuidanceCache | None = None,
-    ) -> None: ...
-    @property
-    def graph(self) -> ProceduralGraph: ...
-    @property
-    def cache(self) -> GuidanceCache: ...
-    def cache_key(self, last_action, last_obs) -> tuple[str, str, str]: ...
-    async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str: ...
-```
-
-## `methodos.storage` — Persistence
-
-```python
-class Repository(Protocol):
-    async def load_graph(self, graph_id) -> ProceduralGraph: ...
-    async def save_graph(self, graph) -> None: ...
-    async def snapshot(self, graph_id, tag) -> None: ...
-    async def snapshot_if_revision(self, graph_id, tag, *, expected_revision) -> None: ...
-    async def restore_snapshot(self, graph_id, tag, *, expected_revision=None): ...
-
-class EvolutionEvent:
-    graph_id: str
-    round_index: int
-    outcome: str
-    current_score: float
-    candidate_score: float | None
-    edit_count: int
-    created_at: float
-    async def append_trajectory(self, graph_id, split, trajectory) -> None: ...
-    def read_trajectories(self, graph_id, split) -> AsyncIterator[Trajectory]: ...
-
-
-class VectorIndex(Protocol):
-    def upsert(self, key, vector) -> None: ...
-    def query(self, vector, k) -> list[ScoredMatch]: ...
-
-
-@dataclass(frozen=True, slots=True)
-class Task:
-    query: str
-    expected: Any = None
-
-
-@dataclass(frozen=True, slots=True)
-class Trajectory:
-    task: Task
-    steps: tuple[tuple[str, str], ...]
-    score: float
-
-
-@dataclass(frozen=True, slots=True)
-class ScoredMatch:
-    key: str
-    score: float
-
-
-class SilentVectorIndex: ...
-
-
-class FilesystemRepository:
-    def __init__(self, *, root: Path) -> None: ...
-
-
-class SQLiteRepository:
-    def __init__(
-        self,
-        *,
-        db_path: Path,
-        vector_index: VectorIndex | None = None,
-    ) -> None: ...
-
-
-class SqliteVecIndex:
-    def __init__(self, *, db_path: Path, dim: int) -> None: ...
-    def initialize(self) -> None: ...
-    def upsert(self, key, vector) -> None: ...
-    def query(self, vector, k) -> list[ScoredMatch]: ...
-
-
-def tail_tokens(text: str, max_tokens: int) -> str: ...
-def build_repository() -> Repository: ...
-```
-
-## `methodos.evolution` — Self-Evolution
-
-```python
-REFINER_SYSTEM_PROMPT: str  # refiner prompt (paper §3.3 step 2)
-
-
-@dataclass(frozen=True, slots=True)
-class RolloutResult:
-    trajectory: Trajectory
-    success: bool
-
-
-TERMINATE_SUCCESS: str = "__methodos_success__"
-TERMINATE_FAILURE: str = "__methodos_failure__"
-
-
-def score(result: RolloutResult) -> float: ...
-def mean_score(results: Iterable[RolloutResult]) -> float: ...
-async def run_rollout(
-    *,
-    graph,
-    solver,
-    llm,
-    task,
-    max_steps: int = 50,
-    guidance_hops: int = 2,
-    trajectory_window: int = 3,
-) -> RolloutResult: ...
-async def execute_action_stub(action: str) -> str: ...
-def tail_concat(traces: Iterable[Trajectory], max_tokens: int) -> str: ...
-async def propose_edits(
-    *,
-    llm,
-    graph,
-    traces,
-    rejected,
-    context_tokens: int = 6000,
-) -> list[Edit]: ...
-def validate_candidate(
-    graph,
-    edits: Sequence[Edit],
-    *,
-    allow_cycles: bool = False,
-) -> ProceduralGraph | None: ...
-
-
-class RejectionMemory:
-    def __init__(self, max_size: int = 32) -> None: ...
-    def __len__(self) -> int: ...
-    def add(self, edits, val_score) -> None: ...
-    def snapshot(self) -> list[tuple[Edit, float]]: ...
-
-
-class EvolutionEngine:
-    def __init__(
-        self,
-        *,
-        llm: LLMClient,
-        repo: Repository,
-        train_tasks: Sequence[Task],
-        val_tasks: Sequence[Task],
-        solver: Solver,
-        k_rounds: int = 10,
-        l_max_tokens: int = 8000,
-        rejection_memory_size: int = 32,
-        allow_cycles: bool = False,
-        max_steps: int = 50,
-    ) -> None: ...
-    async def run(self, graph: ProceduralGraph) -> ProceduralGraph: ...
-```
-
-## `methodos.service` — FastAPI App
-
-```python
-def create_app(*, repo: Repository | None = None, llm: LLMClient | None = None) -> FastAPI
-```
-
-Routers mounted by the factory:
-
-- `GET /health` → `{"status": "ok"}`
-- `GET /v1/graphs/{graph_id}` → `ProceduralGraph` (404 on miss)
-- `POST /v1/graphs` (body: `GraphCreateRequest`) → `ProceduralGraph` (201)
-- `POST /v1/graphs/{graph_id}/guidance` (body: `GuidanceRequest`) → `GuidanceResponse`
-- `POST /v1/graphs/{graph_id}/snapshot/{tag}` (header: `If-Match`, operator role) → `SnapshotResponse` (201)
-- `POST /v1/graphs/{graph_id}/rollback/{tag}` (header: `If-Match`) → `ProceduralGraph`
-- `POST /v1/graphs/{graph_id}/evolve` → `202 {detail, job_id, status}` when an
-  `EvolutionRunner` is injected; otherwise 501. An `Idempotency-Key` is
-  supported only by runners implementing `IdempotentEvolutionRunner` and
-  returns 501 when the configured runner cannot guarantee deduplication.
-  Durable store-backed runners may enforce tenant and per-graph active-job
-  quotas and return 429 before queue admission.
-- `GET /v1/evolution/jobs/{job_id}` → `EvolutionJobStatus` through the
-  injected runner.
-
-Run with: `uvicorn methodos.service:app --host 0.0.0.0 --port 8000`
-
-## `methodos.cli` — Typer CLI
-
-```
-methodos init [--graph-id GRAPH_ID] [--from-path PATH]
-methodos inspect [--graph-id GRAPH_ID]
-methodos serve [--host HOST] [--port PORT] [--reload]
-methodos replay [--graph-id GRAPH_ID] [--split SPLIT] [--limit N]
-methodos evolve [--graph-id ID] [--train-path P] [--val-path P] [--model M] [--k-rounds N]
-methodos eval [--benchmark NAME] [--graph-id ID] [--n N] [--seed S] [--model M]
-```
-
-Use `-v`/`--verbose` for DEBUG logging.
-
-## `eval.hotpotqa` — Eval Harness
-
-```python
-async def run_eval(
-    *,
-    graph_id: str | None,
-    n: int,
-    seed: int,
-    model: str,
-    data_dir: Path = ...,
-    limit: int = 500,
-) -> None
-```
-
-Runs paired with-PG vs without-PG on HotpotQA, prints EM/F1 deltas.
-Requires `pip install methodos[eval]`. CLI: `python -m eval.hotpotqa.run`.
-
-## Versioning
-
-`methodos.__version__` is the package version declared in `pyproject.toml`. The
-`ProceduralGraph.schema_version` field is pinned to `Literal[1]`; future schema
-changes require a reviewed forward-only migration and compatibility tests.
-
-## Stability
-
-| API | Stability |
-|---|---|
-| `schema.py` models | Stable (wire format) |
-| `graph.py` function signatures | Stable |
-| `llm.py` Protocol | Stable |
-| `guidance.py` prompt constants | Stable (changes are documented) |
-| `adapter.py` Adapter API | Stable |
-| `evolution.py` Algorithm 1 | Stable |
-| `repo.py` Protocols | Stable |
-| `service.py` HTTP routes | Stable (additive only) |
-| `cli.py` subcommands | Stable |
+<!-- Generated by `uv run python scripts/doc_reference_check.py generate`.
+     Do not edit by hand: CI fails when this file is out of date. -->
+
+This page is generated from the docstrings and `__all__` lists of the
+`methodos` package, and from the OpenAPI document of the REST service. Each
+table lists the names a module exports, their kind, the constructor or field
+signature, and the first line of the docstring. Import names from the module
+shown in the heading; package-level re-exports are listed with the module
+that defines them.
+
+Protocols are structural: any object with the listed methods satisfies them.
+[Architecture](architecture.md) explains how the pieces fit together and
+[Getting started](https://sachncs.github.io/methodos/docs/getting-started/)
+shows them in use.
+
+## `methodos`
+
+methodos — self-evolving procedural graph adapter for LLM agents.
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `AgentState` | dataclass | `methodos.adapter` | State passed to a Solver at each step. |
+| `Attribute` | model | `methodos.domain.schema` | Textual attributes attached to every edge. |
+| `Edge` | model | `methodos.domain.schema` | A directed, attributed triplet between two procedure nodes. |
+| `Edit` | type alias | `methodos.domain.edits` | `= Annotated[EditAddNode \| EditDeleteNode \| EditAddEdge \| Ed...` |
+| `EditAddEdge` | model | `methodos.domain.edits` | Insert a new edge. Fails if the exact triplet already exists. |
+| `EditAddNode` | model | `methodos.domain.edits` | Insert a new node. Fails if the id already exists. |
+| `EditDeleteEdge` | model | `methodos.domain.edits` | Remove every edge from `src` to `dst`, whatever its relation (paper App. B.5). |
+| `EditDeleteNode` | model | `methodos.domain.edits` | Remove a node and all incident edges. |
+| `EditUpdateAttr` | model | `methodos.domain.edits` | Replace the attribute on a matching (src, dst, relation) edge. |
+| `EvolutionEngine` | class | `methodos.evolution.engine` | Orchestrates Algorithm 1 over a training and a validation task set. |
+| `GuidanceCache` | class | `methodos.adapter` | LRU cache for generated guidance. |
+| `LLMClient` | protocol | `methodos.llm.client` | Contract any LLM backend must satisfy. |
+| `LiteLLMClient` | class | `methodos.llm.client` | Multi-provider LLM client backed by litellm. |
+| `Node` | model | `methodos.domain.schema` | A procedure node — an abstract action, reasoning step, skill, or task state. |
+| `PGAdapter` | class | `methodos.adapter` | Wrap a Solver with on-demand procedural guidance. |
+| `ProceduralGraph` | model | `methodos.domain.schema` | An editable, attributable procedural graph. |
+| `Relation` | enum | `methodos.domain.schema` | Edge relation types between procedure nodes. |
+| `Repository` | protocol | `methodos.storage.contracts` | Async graph-store contract implemented by every storage backend. |
+| `Solver` | protocol | `methodos.adapter` | Contract for the host agent's decision function. |
+| `StorageSettings` | dataclass | `methodos.storage.settings` | Validated-on-open graph-store configuration. |
+| `Task` | dataclass | `methodos.storage.contracts` | A task the agent must solve. |
+| `Trajectory` | dataclass | `methodos.storage.contracts` | A recorded agent trajectory on a task. |
+| `__version__` | attribute | `methodos` | `= version('methodos')` |
+
+## `methodos.adapter`
+
+`PGAdapter`: wraps a `Solver` with on-demand procedural guidance.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `AgentState` | dataclass | `(*, query: str, trajectory: tuple[tuple[str, str], ...], context: str)` | State passed to a Solver at each step. |
+| `GuidanceCache` | class | `(max_size: int = 256)` | LRU cache for generated guidance. |
+| `GuidanceKey` | dataclass | `(*, graph_id: str, query: str, last_action: str, window: tuple[tuple[str, str], ...])` | Cache key covering every input of one guidance prompt. |
+| `PGAdapter` | class | `(*, solver: Solver, graph: ProceduralGraph, llm: LLMClient, guidance_hops: int = 2, trajectory_window: int = 3, cache: GuidanceCache \| None = None)` | Wrap a Solver with on-demand procedural guidance. |
+| `Solver` | protocol | `step()` | Contract for the host agent's decision function. |
+
+## `methodos.cli`
+
+Typer CLI for `methodos`.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `MethodosCli` | class | `()` | The `methodos` command-line application. |
+| `cli` | attribute | `= MethodosCli().typer` |  |
+
+## `methodos.domain`
+
+Procedural-graph domain model: schema, edits and graph algorithms.
+
+Exports nothing; import from the submodules.
+
+### `methodos.domain.analysis`
+
+Structural analysis of a `ProceduralGraph`: reachability, cycles, validation.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `CycleRepair` | dataclass | `(*, graph: ProceduralGraph, removed: tuple[Edge, ...] = ())` | Result of `GraphAnalyzer.repair_cycles`. |
+| `GraphAnalyzer` | dataclass | `(graph: ProceduralGraph)` | Structural queries over one graph. |
+| `StructuralIssue` | dataclass | `(*, code: str, message: str, node_id: str \| None = None)` | A single validation finding produced by `GraphAnalyzer.validate`. |
+| `VisitColor` | enum | `WHITE=0, GRAY=1, BLACK=2` | DFS marking used by cycle detection. |
+
+### `methodos.domain.edits`
+
+Graph edit operations (paper §3.3) and their application to a graph.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `Edit` | type alias | `= Annotated[EditAddNode \| EditDeleteNode \| EditAddEdge \| Ed...` |  |
+| `EditAddEdge` | model | `(*, kind: Literal['add_edge'] = 'add_edge', edge: Edge)` | Insert a new edge. Fails if the exact triplet already exists. |
+| `EditAddNode` | model | `(*, kind: Literal['add_node'] = 'add_node', node: Node)` | Insert a new node. Fails if the id already exists. |
+| `EditDeleteEdge` | model | `(*, kind: Literal['delete_edge'] = 'delete_edge', src: str = Field(min_length=1, max_length=128), dst: str = Field(min_length=1, max_length=128))` | Remove every edge from `src` to `dst`, whatever its relation (paper App. B.5). |
+| `EditDeleteNode` | model | `(*, kind: Literal['delete_node'] = 'delete_node', node_id: str = Field(min_length=1, max_length=128))` | Remove a node and all incident edges. |
+| `EditUpdateAttr` | model | `(*, kind: Literal['update_attr'] = 'update_attr', src: str = Field(min_length=1, max_length=128), dst: str = Field(min_length=1, max_length=128), relation: Relation, attribute: Attribute)` | Replace the attribute on a matching (src, dst, relation) edge. |
+| `GraphEdit` | model | `()` | Base class of every edit operation. |
+| `GraphEditor` | class |  | Applies a batch of edits to a graph, deletions before additions. |
+
+### `methodos.domain.locality`
+
+Locating the agent in a graph and extracting its neighbourhood (paper §3.2).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ActionMatcher` | dataclass | `()` | Exact-match an action name to a node id (`Match(a, V)`). |
+| `NeighborhoodExtractor` | dataclass | `(*, hops: int = 2)` | Extracts the h-hop directed subgraph around a node. |
+
+### `methodos.domain.schema`
+
+Pydantic v2 data models for procedural graphs.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `Attribute` | model | `(*, condition: str \| None = Field(default=None, min_length=1, max_length=2000), guidance: str = Field(min_length=1, max_length=2000), pitfalls: str = Field(min_length=1, max_length=2000))` | Textual attributes attached to every edge. |
+| `Edge` | model | `(*, src: str = Field(min_length=1, max_length=128), dst: str = Field(min_length=1, max_length=128), relation: Relation, attribute: Attribute)` | A directed, attributed triplet between two procedure nodes. |
+| `Node` | model | `(*, id: str = Field(min_length=1, max_length=128, pattern='^[a-zA-Z0-9_..., description: str = Field(default='', max_length=2000))` | A procedure node — an abstract action, reasoning step, skill, or task state. |
+| `ProceduralGraph` | model | `(*, id: str = Field(min_length=1, max_length=128), schema_version: Literal[1] = 1, revision: int = Field(default=0, ge=0), nodes: dict[str, Node] = Field(default_factory=dict), edges: list[Edge] = Field(default_factory=list), terminal_ids: set[str] = Field(default_factory=set), metadata: dict[str, Any] = Field(default_factory=dict))` | An editable, attributable procedural graph. |
+| `Relation` | enum | `LEADS_TO='leads_to', REQUIRES='requires', REPLACES='replaces'` | Edge relation types between procedure nodes. |
+
+### `methodos.domain.text`
+
+Token-budgeted text truncation (the paper's `Tail_{L_max}`).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `TokenTail` | dataclass | `(max_tokens: int)` | Keeps the last `max_tokens` tokens of a text. |
+
+## `methodos.evolution`
+
+Offline self-evolution of procedural graphs (paper §3.3, Algorithm 1).
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `AcceptanceGate` | protocol | `methodos.evolution.gate` | Decides whether a candidate graph replaces the incumbent. |
+| `ActionExecutor` | protocol | `methodos.evolution.rollout` | Strategy for executing a solver action in the host environment. |
+| `BinaryScorer` | class | `methodos.evolution.rollout` | Default scorer: 1.0 when the environment signalled success, else 0.0. |
+| `EvolutionEngine` | class | `methodos.evolution.engine` | Orchestrates Algorithm 1 over a training and a validation task set. |
+| `EvolutionState` | dataclass | `methodos.evolution.engine` | The incumbent graph and its validation rollouts. |
+| `MeanScoreGate` | dataclass | `methodos.evolution.gate` | The paper's rule (Eq. 5): accept iff `S_cand >= S_prev` on mean score. |
+| `NullActionExecutor` | class | `methodos.evolution.rollout` | Default executor used when callers only need the loop wiring. |
+| `PairedBootstrapGate` | dataclass | `methodos.evolution.gate` | Opt-in gate: accept only a statistically supported improvement. |
+| `PreparedCandidate` | dataclass | `methodos.evolution.gate` | Result of `StructuralCheck.prepare`: `(G_cand, d_k)` in Algorithm 1. |
+| `Refiner` | dataclass | `methodos.evolution.refiner` | Asks an LLM to propose edits that reduce future failures. |
+| `RefinerResponseParser` | dataclass | `methodos.evolution.refiner` | Turns the refiner's raw reply into validated edits. |
+| `Rejection` | dataclass | `methodos.evolution.memory` | One rejected candidate (Algorithm 1, lines 12 and 19). |
+| `RejectionMemory` | class | `methodos.evolution.memory` | Bounded FIFO of rejected candidates shown to the refiner. |
+| `RolloutBatch` | dataclass | `methodos.evolution.rollout` | Results of running the agent on a task set. |
+| `RolloutResult` | dataclass | `methodos.evolution.rollout` | Outcome of running the agent on a single task. |
+| `RolloutRunner` | dataclass | `methodos.evolution.rollout` | Runs the guided agent on tasks until success, failure or `max_steps`. |
+| `RoundOutcome` | enum | `methodos.evolution.engine` | Decision recorded for one evolution round (persisted wire values). |
+| `StructuralCheck` | dataclass | `methodos.evolution.gate` | Builds a candidate graph and diagnoses structural failures (`PrepareCandidate`). |
+| `TaskScorer` | protocol | `methodos.evolution.rollout` | Strategy for scoring a finished rollout with `S_i in [0, 1]` (paper §3.3). |
+| `TraceTail` | dataclass | `methodos.evolution.refiner` | Renders trajectories and keeps the end of the text (`Tail_{L_max}`). |
+| `TrainingStrides` | dataclass | `methodos.evolution.engine` | Selects the training batch `B_k` of each round (Algorithm 1, line 5). |
+
+### `methodos.evolution.engine`
+
+Algorithm 1 (paper §3.3): greedy self-evolution with rejection memory.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EvolutionEngine` | class | `(*, llm: LLMClient, repo: Repository, train_tasks: Sequence[Task], val_tasks: Sequence[Task], solver: Solver, k_rounds: int = 10, l_max_tokens: int = Refiner.DEFAULT_L_MAX_TOKENS, rejection_memory_size: int = 32, allow_cycles: bool = False, max_steps: int = 50, action_executor: ActionExecutor \| None = None, gate: AcceptanceGate \| None = None, train_batch_size: int \| None = None, scorer: TaskScorer \| None = None)` | Orchestrates Algorithm 1 over a training and a validation task set. |
+| `EvolutionState` | dataclass | `(*, graph: ProceduralGraph, validation: RolloutBatch)` | The incumbent graph and its validation rollouts. |
+| `RoundOutcome` | enum | `ACCEPTED='accepted', REJECTED_STRUCTURAL='rejected_structural', REJECTED_SCORE='rejected_score'` | Decision recorded for one evolution round (persisted wire values). |
+| `TrainingStrides` | dataclass | `(*, tasks: tuple[Task, ...], stride: int \| None = None)` | Selects the training batch `B_k` of each round (Algorithm 1, line 5). |
+
+### `methodos.evolution.gate`
+
+Candidate acceptance for Algorithm 1: structural check and score gate.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `AcceptanceGate` | protocol | `accepts()` | Decides whether a candidate graph replaces the incumbent. |
+| `MeanScoreGate` | dataclass | `()` | The paper's rule (Eq. 5): accept iff `S_cand >= S_prev` on mean score. |
+| `PairedBootstrapGate` | dataclass | `(*, resamples: int = 2000, confidence: float = 0.95, min_improvement: float = 0.0, seed: int = 0)` | Opt-in gate: accept only a statistically supported improvement. |
+| `PreparedCandidate` | dataclass | `(*, graph: ProceduralGraph \| None, diagnostics: tuple[str, ...] = ())` | Result of `StructuralCheck.prepare`: `(G_cand, d_k)` in Algorithm 1. |
+| `StructuralCheck` | dataclass | `(*, allow_cycles: bool = False)` | Builds a candidate graph and diagnoses structural failures (`PrepareCandidate`). |
+
+### `methodos.evolution.memory`
+
+Rejection memory `H_rejected` of Algorithm 1 (paper §3.3, step 4).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `Rejection` | dataclass | `(*, edits: tuple[Edit, ...], val_score: float \| None = None, diagnostics: tuple[str, ...] = ())` | One rejected candidate (Algorithm 1, lines 12 and 19). |
+| `RejectionMemory` | class | `(max_size: int = 32)` | Bounded FIFO of rejected candidates shown to the refiner. |
+
+### `methodos.evolution.refiner`
+
+The LLM refiner that proposes graph edits from rollout traces (Algorithm 1).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `Refiner` | dataclass | `(*, llm: LLMClient, context_tokens: int = DEFAULT_L_MAX_TOKENS, parser: RefinerResponseParser = RefinerResponseParser())` | Asks an LLM to propose edits that reduce future failures. |
+| `RefinerResponseParser` | dataclass | `()` | Turns the refiner's raw reply into validated edits. |
+| `TraceTail` | dataclass | `(*, max_tokens: int)` | Renders trajectories and keeps the end of the text (`Tail_{L_max}`). |
+
+### `methodos.evolution.rollout`
+
+Diagnostic and validation rollouts of the guided agent (Algorithm 1).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ActionExecutor` | protocol | `execute()` | Strategy for executing a solver action in the host environment. |
+| `BinaryScorer` | class |  | Default scorer: 1.0 when the environment signalled success, else 0.0. |
+| `NullActionExecutor` | class |  | Default executor used when callers only need the loop wiring. |
+| `RolloutBatch` | dataclass | `(*, results: tuple[RolloutResult, ...])` | Results of running the agent on a task set. |
+| `RolloutResult` | dataclass | `(*, trajectory: Trajectory, success: bool)` | Outcome of running the agent on a single task. |
+| `RolloutRunner` | dataclass | `(*, solver: Solver, llm: LLMClient, max_steps: int = 50, guidance_hops: int = 2, trajectory_window: int = 3, action_executor: ActionExecutor = NullActionExecutor(), scorer: TaskScorer = BinaryScorer())` | Runs the guided agent on tasks until success, failure or `max_steps`. |
+| `TaskScorer` | protocol | `score()` | Strategy for scoring a finished rollout with `S_i in [0, 1]` (paper §3.3). |
+
+## `methodos.guidance`
+
+Procedural guidance generation (paper §3.2, Eq. 2).
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `GuidanceGenerator` | dataclass | `(*, llm: LLMClient, window: int = 3)` | Computes the guidance paragraph `g_t` with an LLM. |
+| `GuidancePrompt` | dataclass | `(*, graph: ProceduralGraph, query: str, trajectory: tuple[tuple[str, str], ...], window: int = 3)` | The guidance prompt for one agent step. |
+
+## `methodos.jobs`
+
+Durable evolution jobs for host-owned queue runners.
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `EvolutionJob` | dataclass | `methodos.jobs.models` | Durable state for one evolution request. |
+| `EvolutionJobCounts` | dataclass | `methodos.jobs.models` | Low-cardinality queue counts suitable for metrics. |
+| `EvolutionJobExecutor` | protocol | `methodos.jobs.worker` | Injected environment-specific evolution execution strategy. |
+| `EvolutionJobStatus` | model | `methodos.jobs.models` | Public status returned while an evolution job is being processed. |
+| `EvolutionJobWorker` | class | `methodos.jobs.worker` | Crash-aware worker that drives jobs from queued to terminal state. |
+| `EvolutionWorkerHealth` | dataclass | `methodos.jobs.models` | Operational heartbeat state for a supervised worker. |
+| `JOB_STATUSES` | attribute | `methodos.jobs.models` | `= frozenset({'queued', 'running', 'succeeded', 'failed', 'c...` |
+| `JobIdempotencyConflictError` | exception | `methodos.jobs.models` | Raised when a key is reused for a different evolution request. |
+| `JobLeaseLostError` | exception | `methodos.jobs.models` | Raised when a worker no longer owns the job lease. |
+| `JobNotFoundError` | exception | `methodos.jobs.models` | Raised when updating a job that does not exist. |
+| `JobQuotaExceededError` | exception | `methodos.jobs.models` | Raised when a tenant has reached its active evolution-job quota. |
+| `JobRequest` | dataclass | `methodos.jobs.store` | A validated request to create an evolution job. |
+| `JobStore` | protocol | `methodos.jobs.store` | Persistence port for evolution-job queue runners. |
+| `PostgresEvolutionJobStore` | class | `methodos.jobs.store` | Postgres-backed job store for horizontally scaled queue runners. |
+| `SQLiteEvolutionJobStore` | class | `methodos.jobs.store` | SQLite-backed job store safe across process restarts on one host. |
+| `StoreBackedEvolutionRunner` | class | `methodos.jobs.runner` | REST runner backed by a durable store and a separate worker process. |
+
+### `methodos.jobs.models`
+
+Value objects and errors shared by evolution-job stores, workers and runners.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EvolutionJob` | dataclass | `(*, job_id: str, graph_id: str, k_rounds: int, status: str, detail: str \| None, idempotency_key: str \| None, request_fingerprint: str, created_at: float, updated_at: float, attempt_count: int, lease_expires_at: float \| None, lease_token: str \| None, tenant_id: str \| None = None)` | Durable state for one evolution request. |
+| `EvolutionJobCounts` | dataclass | `(*, queued: int, running: int, failed: int)` | Low-cardinality queue counts suitable for metrics. |
+| `EvolutionJobStatus` | model | `(*, job_id: str = Field(min_length=1, max_length=128, pattern=f'^{StorageCo..., status: str = Field(min_length=1, max_length=32), detail: str \| None = None)` | Public status returned while an evolution job is being processed. |
+| `EvolutionWorkerHealth` | dataclass | `(*, running: bool, last_heartbeat: float \| None, consecutive_errors: int, last_error: str \| None)` | Operational heartbeat state for a supervised worker. |
+| `JOB_STATUSES` | attribute | `= frozenset({'queued', 'running', 'succeeded', 'failed', 'c...` |  |
+| `JobIdempotencyConflictError` | exception |  | Raised when a key is reused for a different evolution request. |
+| `JobLeaseLostError` | exception |  | Raised when a worker no longer owns the job lease. |
+| `JobNotFoundError` | exception |  | Raised when updating a job that does not exist. |
+| `JobQuotaExceededError` | exception |  | Raised when a tenant has reached its active evolution-job quota. |
+
+### `methodos.jobs.runner`
+
+REST evolution runner that persists jobs for a separate worker process.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `StoreBackedEvolutionRunner` | class | `(store: JobStore, *, max_active_jobs: int \| None = None, max_active_jobs_per_graph: int \| None = None)` | REST runner backed by a durable store and a separate worker process. |
+
+### `methodos.jobs.store`
+
+Durable evolution-job stores for host-owned queue runners.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `JobRequest` | dataclass | `(*, graph_id: str, k_rounds: int, idempotency_key: str \| None, tenant_id: str \| None = None, max_active_jobs: int \| None = None, max_active_jobs_per_graph: int \| None = None)` | A validated request to create an evolution job. |
+| `JobStore` | protocol | `create_or_get(), get(), claim_next(), update(), renew_lease(), recover_expired(), counts()` | Persistence port for evolution-job queue runners. |
+| `PostgresEvolutionJobStore` | class | `(*, dsn: str, min_size: int = 1, max_size: int = 10)` | Postgres-backed job store for horizontally scaled queue runners. |
+| `SQLiteEvolutionJobStore` | class | `(database_path: Path)` | SQLite-backed job store safe across process restarts on one host. |
+
+### `methodos.jobs.worker`
+
+Crash-aware worker that drives durable evolution jobs to a terminal state.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EvolutionJobExecutor` | protocol | `execute()` | Injected environment-specific evolution execution strategy. |
+| `EvolutionJobWorker` | class | `(store: JobStore, executor: EvolutionJobExecutor, *, max_attempts: int = 3, lease_seconds: float = 300.0)` | Crash-aware worker that drives jobs from queued to terminal state. |
+
+## `methodos.llm`
+
+LLM clients, retry policy, token budgets and circuit breakers.
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `BudgetExceededError` | exception | `methodos.llm.errors` | Raised before a request would exceed its configured token budget. |
+| `CircuitBreaker` | protocol | `methodos.llm.breaker` | Contract every circuit breaker satisfies. |
+| `CircuitOpenError` | exception | `methodos.llm.errors` | Raised while a provider circuit is open and calls are being shed. |
+| `FailoverLLMClient` | class | `methodos.llm.client` | Ordered failover strategy over multiple :class:`LLMClient` providers. |
+| `InMemoryCircuitBreaker` | class | `methodos.llm.breaker` | Small process-local circuit breaker for one upstream provider. |
+| `InMemoryTokenBudget` | class | `methodos.llm.budget` | Shared, in-process token budget that can be injected per tenant. |
+| `LLMClient` | protocol | `methodos.llm.client` | Contract any LLM backend must satisfy. |
+| `LLMError` | exception | `methodos.llm.errors` | Raised when an LLM backend fails after exhausting retries. |
+| `LiteLLMClient` | class | `methodos.llm.client` | Multi-provider LLM client backed by litellm. |
+| `PostgresCircuitBreaker` | class | `methodos.llm.breaker` | Postgres-backed circuit breaker for horizontally scaled workers. |
+| `PostgresTokenBudget` | class | `methodos.llm.budget` | Postgres-backed token budget for horizontally scaled workers. |
+| `RetryPolicy` | dataclass | `methodos.llm.retry` | Classify provider failures and compute bounded retry delays. |
+| `SQLiteCircuitBreaker` | class | `methodos.llm.breaker` | SQLite-backed circuit breaker with a single half-open probe lease. |
+| `SQLiteTokenBudget` | class | `methodos.llm.budget` | SQLite-backed cumulative token budget shared across local workers. |
+| `ScopedTokenBudget` | class | `methodos.llm.budget` | Route token reservations to one budget per validated scope. |
+| `TokenBudget` | protocol | `methodos.llm.budget` | Contract every token budget satisfies. |
+| `TokenLimits` | dataclass | `methodos.llm.budget` | Per-request and cumulative limits shared by every budget store. |
+| `TokenPricing` | dataclass | `methodos.llm.budget` | Provider pricing and a cumulative estimated-cost ceiling in USD. |
+
+### `methodos.llm.breaker`
+
+Circuit breakers that shed provider calls after repeated failures.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `CircuitBreaker` | protocol | `allow_request_async(), record_success_async(), record_failure_async()` | Contract every circuit breaker satisfies. |
+| `InMemoryCircuitBreaker` | class | `(*, failure_threshold: int = 5, recovery_seconds: float = 30.0)` | Small process-local circuit breaker for one upstream provider. |
+| `PostgresCircuitBreaker` | class | `(*, dsn: str, key: str, failure_threshold: int = 5, recovery_seconds: float = 30.0, min_size: int = 1, max_size: int = 10)` | Postgres-backed circuit breaker for horizontally scaled workers. |
+| `SQLiteCircuitBreaker` | class | `(*, database_path: Path, key: str, failure_threshold: int = 5, recovery_seconds: float = 30.0)` | SQLite-backed circuit breaker with a single half-open probe lease. |
+
+### `methodos.llm.budget`
+
+Token budgets that cap LLM spend per tenant, graph or deployment.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `InMemoryTokenBudget` | class | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Shared, in-process token budget that can be injected per tenant. |
+| `PostgresTokenBudget` | class | `(*, dsn: str, key: str, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, min_size: int = 1, max_size: int = 10)` | Postgres-backed token budget for horizontally scaled workers. |
+| `SQLiteTokenBudget` | class | `(*, database_path: Path, key: str, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | SQLite-backed cumulative token budget shared across local workers. |
+| `ScopedTokenBudget` | class | `(budget_factory: Callable[[str], TokenBudget])` | Route token reservations to one budget per validated scope. |
+| `TokenBudget` | protocol | `reserve_async(), budget_for(), close()` | Contract every token budget satisfies. |
+| `TokenLimits` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Per-request and cumulative limits shared by every budget store. |
+| `TokenPricing` | dataclass | `(*, max_total_cost_usd: float, input_cost_per_1k_usd: float, output_cost_per_1k_usd: float)` | Provider pricing and a cumulative estimated-cost ceiling in USD. |
+
+### `methodos.llm.client`
+
+LLM client protocol, the litellm-backed client and ordered failover.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `CompletionUsage` | dataclass | `(*, input_tokens: int \| None, output_tokens: int \| None)` | Token usage a provider reported for one completion. |
+| `FailoverLLMClient` | class | `(providers: Sequence[LLMClient])` | Ordered failover strategy over multiple :class:`LLMClient` providers. |
+| `LLMClient` | protocol | `complete()` | Contract any LLM backend must satisfy. |
+| `LLM_ATTEMPTS` | attribute | `= Counter('methodos_llm_attempts_total', 'LLM provider atte...` |  |
+| `LiteLLMClient` | class | `(*, model: str, api_key: str \| None = None, api_base: str \| None = None, timeout_seconds: float = 60.0, max_retries: int = 3, retry_backoff_seconds: float = 0.25, max_retry_backoff_seconds: float = 8.0, max_output_tokens: int = 2048, circuit_breaker: CircuitBreaker \| None = None, budget: TokenBudget \| None = None)` | Multi-provider LLM client backed by litellm. |
+
+### `methodos.llm.errors`
+
+Errors raised by LLM clients, budgets and circuit breakers.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `BudgetExceededError` | exception |  | Raised before a request would exceed its configured token budget. |
+| `CircuitOpenError` | exception |  | Raised while a provider circuit is open and calls are being shed. |
+| `LLMError` | exception |  | Raised when an LLM backend fails after exhausting retries. |
+
+### `methodos.llm.retry`
+
+Retry policy for LLM provider calls.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `RetryPolicy` | dataclass | `(*, max_retries: int = 3, backoff_seconds: float = 0.25, max_backoff_seconds: float = 8.0)` | Classify provider failures and compute bounded retry delays. |
+
+## `methodos.logs`
+
+Structured logging configuration shared by the CLI, service and library.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `LoggingConfigurator` | dataclass | `(*, level: int = logging.INFO, json_output: bool = False, stream: TextIO \| None = None)` | Configures structlog and the standard-library root logger together. |
+| `StandardErrorHandler` | class |  | Stream handler that always writes to the current `sys.stderr`. |
+
+## `methodos.migrations`
+
+Small, explicit schema-migration runner for repository backends.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `Migration` | dataclass | `(version: int, statements: tuple[str, ...])` | One forward-only migration and its SQL statements. |
+| `MigrationError` | exception |  | Raised when a database cannot be upgraded safely. |
+| `MigrationRunner` | class | `(migrations: tuple[Migration, ...])` | Validate and apply a contiguous forward-only migration plan. |
+
+## `methodos.service`
+
+The `methodos` hosted service.
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `ApiApplication` | class | `methodos.service.app` | The methodos REST service. |
+| `ApiKeyAuthenticator` | class | `methodos.service.security` | Authenticates requests with API keys or per-tenant keys. |
+| `ApiKeyRoles` | dataclass | `methodos.service.security` | Roles granted to each configured API key. |
+| `BufferedReceive` | class | `methodos.service.middleware` | ASGI `receive` that replays a fully read body once, then delegates. |
+| `ErrorResponder` | class | `methodos.service.errors` | Builds error envelopes and handles exceptions raised by routes. |
+| `ErrorResponse` | model | `methodos.service.models` | Stable error envelope returned by every API failure. |
+| `EvolutionRoutes` | class | `methodos.service.routes` | Evolution job submission and status endpoints. |
+| `EvolutionRunner` | protocol | `methodos.service.runners` | Host-owned job launcher for asynchronous evolution. |
+| `EvolveRequest` | model | `methodos.service.models` | Request body for `POST /v1/graphs/{graph_id}/evolve`. |
+| `EvolveResponse` | model | `methodos.service.models` | Response body for an accepted or unavailable evolution request. |
+| `GraphCreateRequest` | model | `methodos.service.models` | Request body for `POST /v1/graphs`. |
+| `GraphRoutes` | class | `methodos.service.routes` | Graph read, create, guidance, update, rollback and snapshot endpoints. |
+| `GuidanceRequest` | model | `methodos.service.models` | Request body for `POST /v1/graphs/{graph_id}/guidance`. |
+| `GuidanceResponse` | model | `methodos.service.models` | Response body for the guidance endpoint. |
+| `HealthResponse` | model | `methodos.service.models` | Response body for `GET /health`. |
+| `HealthRoutes` | class | `methodos.service.routes` | Liveness, readiness and metrics endpoints. |
+| `IdempotentEvolutionRunner` | protocol | `methodos.service.runners` | Evolution runner capability for safe client retries. |
+| `ReadinessResponse` | model | `methodos.service.models` | Response body for `GET /ready`. |
+| `RequestHardeningMiddleware` | class | `methodos.service.middleware` | Outermost ASGI middleware applying the service's request policy. |
+| `RequestValidator` | class | `methodos.service.security` | Validates identifiers, headers and deployment modes. |
+| `ScopedBudgetFactory` | dataclass | `methodos.service.budgets` | Builds the durable budget of one scope. |
+| `ServiceSettings` | dataclass | `methodos.service.settings` | Validated service configuration. |
+| `SnapshotResponse` | model | `methodos.service.models` | Response returned after an operator creates a guarded snapshot. |
+| `TenantScopedEvolutionRunner` | protocol | `methodos.service.runners` | Runner capability that durably binds jobs and status to a tenant. |
+| `TokenBudgetSettings` | dataclass | `methodos.service.settings` | Optional durable per-scope LLM token budget. |
+| `app` | attribute | `FastAPI` | `FastAPI` instance. |
+
+### `methodos.service.app`
+
+Assembly of the FastAPI application.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ApiApplication` | class | `(*, repo: Repository, llm: LLMClient, settings: ServiceSettings, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | The methodos REST service. |
+
+### `methodos.service.budgets`
+
+Durable per-scope token budgets for the default service LLM client.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `PostgresScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, dsn: str)` | Builds per-scope budgets in the repository's Postgres database. |
+| `ScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None)` | Builds the durable budget of one scope. |
+| `SqliteScopedBudgetFactory` | dataclass | `(*, max_total_tokens: int, max_input_tokens: int, pricing: TokenPricing \| None = None, database_path: Path)` | Builds per-scope budgets in the repository's SQLite database. |
+
+### `methodos.service.errors`
+
+The stable error envelope and the exception handlers that produce it.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ErrorResponder` | class |  | Builds error envelopes and handles exceptions raised by routes. |
+
+### `methodos.service.metrics`
+
+Prometheus metrics exported by the service at `/metrics`.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `AUTH_FAILURES` | attribute | `= Counter('methodos_auth_failures_total', 'Authentication a...` |  |
+| `EVOLUTION_JOBS` | attribute | `= Gauge('methodos_evolution_jobs', 'Evolution jobs by queue...` |  |
+| `EVOLUTION_WORKER` | attribute | `= Gauge('methodos_evolution_worker', 'Evolution worker live...` |  |
+| `HTTP_LATENCY` | attribute | `= Histogram('methodos_http_request_duration_seconds', 'HTTP...` |  |
+| `HTTP_REQUESTS` | attribute | `= Counter('methodos_http_requests_total', 'Total HTTP reque...` |  |
+
+### `methodos.service.middleware`
+
+Pure-ASGI request hardening: body limits, rate limits, auth and telemetry.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `BufferedReceive` | class | `(receive: Receive, body: bytes)` | ASGI `receive` that replays a fully read body once, then delegates. |
+| `InMemoryRateLimiter` | class | `()` | Process-local sliding one-minute window per key. |
+| `ObservedSend` | class | `(send: Send, *, method: str, path: str, request_id: str, started_at: float, log_completion: bool)` | ASGI `send` that hardens and measures the response. |
+| `RequestHardeningMiddleware` | class | `(app: ASGIApp, *, authenticator: ApiKeyAuthenticator, rate_limiter: RateLimiter, errors: ErrorResponder, rate_limit_per_minute: int, max_body_bytes: int, body_read_timeout_seconds: float)` | Outermost ASGI middleware applying the service's request policy. |
+| `RequestRejectedError` | exception | `(status_code: int, detail: object, code: str, headers: Mapping[str, str] \| None = None)` | Signals that the middleware answers a request without the app. |
+
+### `methodos.service.models`
+
+HTTP request and response models of the service.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ErrorResponse` | model | `(*, detail: str \| list[dict[str, object]], code: str, request_id: str)` | Stable error envelope returned by every API failure. |
+| `EvolveRequest` | model | `(*, k_rounds: int = Field(default=10, ge=1, le=100))` | Request body for `POST /v1/graphs/{graph_id}/evolve`. |
+| `EvolveResponse` | model | `(*, detail: str, job_id: str \| None = None, status: str \| None = None)` | Response body for an accepted or unavailable evolution request. |
+| `GraphCreateRequest` | model | `(*, id: str = Field(min_length=1, max_length=128, pattern=RequestValida..., from_graph_id: str \| None = Field(default=None, max_length=128, pattern=RequestValida...)` | Request body for `POST /v1/graphs`. |
+| `GuidanceRequest` | model | `(*, query: str = Field(min_length=1, max_length=8000), trajectory: list[tuple[str, str]] = Field(default_factory=list), window: int = Field(default=3, ge=0, le=20), guidance_hops: int = Field(default=2, ge=0, le=10))` | Request body for `POST /v1/graphs/{graph_id}/guidance`. |
+| `GuidanceResponse` | model | `(*, guidance: str)` | Response body for the guidance endpoint. |
+| `HealthResponse` | model | `(*, status: str)` | Response body for `GET /health`. |
+| `ReadinessResponse` | model | `(*, status: str)` | Response body for `GET /ready`. |
+| `SnapshotResponse` | model | `(*, graph_id: str, tag: str, revision: int = Field(ge=0))` | Response returned after an operator creates a guarded snapshot. |
+
+### `methodos.service.routes`
+
+HTTP routes of the service, grouped by resource.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EvolutionRoutes` | class | `(graphs: TenantGraphs, runner: EvolutionRunner \| None = None)` | Evolution job submission and status endpoints. |
+| `GraphRoutes` | class | `(graphs: TenantGraphs, llm: LLMClient)` | Graph read, create, guidance, update, rollback and snapshot endpoints. |
+| `HealthRoutes` | class | `(repo: Repository, *, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | Liveness, readiness and metrics endpoints. |
+| `TenantGraphs` | class | `(repo: Repository, authenticator: ApiKeyAuthenticator)` | Graph access within the authenticated tenant's namespace. |
+
+### `methodos.service.runners`
+
+Evolution runner capabilities a host can inject into the service.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EvolutionRunner` | protocol | `start(), status()` | Host-owned job launcher for asynchronous evolution. |
+| `IdempotentEvolutionRunner` | protocol | `start_idempotent()` | Evolution runner capability for safe client retries. |
+| `TenantScopedEvolutionRunner` | protocol | `start_for_tenant(), start_idempotent_for_tenant(), status_for_tenant()` | Runner capability that durably binds jobs and status to a tenant. |
+
+### `methodos.service.security`
+
+Request validation, API-key roles and authentication for the service.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ApiKeyAuthenticator` | class | `(*, api_keys: Sequence[str] = (), tenant_keys: Mapping[str, str] \| None = None, tenant_id: str = 'default', roles: ApiKeyRoles \| None = None)` | Authenticates requests with API keys or per-tenant keys. |
+| `ApiKeyRoles` | dataclass | `(roles_by_key: Mapping[str, frozenset[str]] = dict())` | Roles granted to each configured API key. |
+| `RequestValidator` | class |  | Validates identifiers, headers and deployment modes. |
+
+### `methodos.service.settings`
+
+Environment-driven configuration of the hosted service.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `EnvironmentReader` | dataclass | `(environ: Mapping[str, str])` | Typed accessors over a mapping of environment variables. |
+| `ServiceSettings` | dataclass | `(*, api_keys: tuple[str, ...] = (), tenant_keys: Mapping[str, str] = dict(), tenant_id: str = 'default', api_key_roles: ApiKeyRoles = ApiKeyRoles(), environment: str = 'development', rate_limit_per_minute: int = 0, max_body_bytes: int = 1024 * 1024, body_read_timeout_seconds: float = 10.0, cors_origins: tuple[str, ...] = ())` | Validated service configuration. |
+| `TokenBudgetSettings` | dataclass | `(*, max_total_tokens: int \| None = None, max_input_tokens: int \| None = None, max_total_cost_usd: float \| None = None, input_cost_per_1k_usd: float \| None = None, output_cost_per_1k_usd: float \| None = None)` | Optional durable per-scope LLM token budget. |
+
+## `methodos.storage`
+
+Persistence layer for `methodos`.
+
+| Name | Kind | Defined in | Summary |
+|---|---|---|---|
+| `BackupStore` | protocol | `methodos.storage.contracts` | Capability for creating, verifying and restoring local backups. |
+| `CorruptRecordError` | exception | `methodos.storage.contracts` | Raised when persisted JSON or SQLite graph data cannot be validated. |
+| `EvolutionEvent` | dataclass | `methodos.storage.contracts` | One durable decision made during an evolution run. |
+| `FilesystemRepository` | class | `methodos.storage.filesystem` | `Repository` that stores graphs and logs as JSON files. |
+| `GraphAlreadyExistsError` | exception | `methodos.storage.contracts` | Raised when an atomic graph creation finds an existing id. |
+| `GraphRevisionConflictError` | exception | `methodos.storage.contracts` | Raised when a compare-and-swap graph update sees a stale revision. |
+| `PostgresRepository` | class | `methodos.storage.postgres` | `Repository` and `RateLimiter` backed by a pooled Postgres database. |
+| `RateLimiter` | protocol | `methodos.storage.contracts` | Capability for request rate limits shared across service processes. |
+| `Repository` | protocol | `methodos.storage.contracts` | Async graph-store contract implemented by every storage backend. |
+| `SQLiteRepository` | class | `methodos.storage.sqlite` | `Repository`, `RateLimiter` and `BackupStore` backed by one SQLite file. |
+| `ScoredMatch` | dataclass | `methodos.storage.contracts` | One result of a vector-index query. |
+| `SilentVectorIndex` | class | `methodos.storage.vector` | Default `VectorIndex` with zero side effects. |
+| `SqliteVecIndex` | class | `methodos.storage.vector` | `VectorIndex` backed by a sqlite-vec `vec0` virtual table. |
+| `StorageComponent` | class | `methodos.storage.contracts` | Validation for user-controlled names used in storage paths and keys. |
+| `StorageSettings` | dataclass | `methodos.storage.settings` | Validated-on-open graph-store configuration. |
+| `Task` | dataclass | `methodos.storage.contracts` | A task the agent must solve. |
+| `Trajectory` | dataclass | `methodos.storage.contracts` | A recorded agent trajectory on a task. |
+| `VectorIndex` | protocol | `methodos.storage.vector` | Synchronous semantic-search capability. |
+
+### `methodos.storage.backends`
+
+Shared database plumbing for every SQLite and Postgres backed store.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `ASYNCPG` | attribute | `= OptionalDependency(module='asyncpg', extra='postgres', pu...` |  |
+| `OptionalDependency` | dataclass | `(module: str, extra: str, purpose: str)` | A module shipped behind a `methodos[extra]` install option. |
+| `PostgresPool` | class | `(*, dsn: str, min_size: int = 1, max_size: int = 10, statements: Iterable[str] = (), migrations: MigrationRunner \| None = None, metadata_table: str = 'methodos_schema_meta')` | A lazily opened asyncpg pool with one-time schema setup. |
+| `SQLITE_VEC` | attribute | `= OptionalDependency(module='sqlite_vec', extra='vec', purp...` |  |
+| `SqliteDatabase` | dataclass | `(path: Path, pragmas: tuple[str, ...] = (), extension: OptionalDependency \| None = None)` | A SQLite file opened through short-lived autocommit connections. |
+
+### `methodos.storage.contracts`
+
+Storage contracts shared by every graph-store backend.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `BackupStore` | protocol | `backup_to(), verify_backup(), restore_backup_to()` | Capability for creating, verifying and restoring local backups. |
+| `CorruptRecordError` | exception |  | Raised when persisted JSON or SQLite graph data cannot be validated. |
+| `EvolutionEvent` | dataclass | `(graph_id: str, round_index: int, outcome: str, current_score: float, candidate_score: float \| None, edit_count: int, created_at: float)` | One durable decision made during an evolution run. |
+| `GraphAlreadyExistsError` | exception |  | Raised when an atomic graph creation finds an existing id. |
+| `GraphRevisionConflictError` | exception |  | Raised when a compare-and-swap graph update sees a stale revision. |
+| `RateLimiter` | protocol | `consume_rate_limit()` | Capability for request rate limits shared across service processes. |
+| `Repository` | protocol | `initialize(), close(), load_graph(), save_graph(), create_graph(), save_graph_if_revision(), snapshot(), snapshot_if_revision(), restore_snapshot(), append_trajectory(), read_trajectories(), append_evolution_event(), read_evolution_events()` | Async graph-store contract implemented by every storage backend. |
+| `ScoredMatch` | dataclass | `(key: str, score: float)` | One result of a vector-index query. |
+| `StorageComponent` | class |  | Validation for user-controlled names used in storage paths and keys. |
+| `Task` | dataclass | `(query: str, expected: Any = None)` | A task the agent must solve. |
+| `Trajectory` | dataclass | `(task: Task, steps: tuple[tuple[str, str], ...], score: float)` | A recorded agent trajectory on a task. |
+
+### `methodos.storage.filesystem`
+
+JSON-file graph store for development and CI.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `FilesystemRepository` | class | `(*, root: Path)` | `Repository` that stores graphs and logs as JSON files. |
+
+### `methodos.storage.postgres`
+
+Pooled Postgres graph store for horizontally scaled service deployments.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `POSTGRES_MIGRATIONS` | attribute | `= MigrationRunner((Migration(version=1, statements=()),))` |  |
+| `POSTGRES_SCHEMA` | attribute | `: str` |  |
+| `PostgresRepository` | class | `(*, dsn: str, min_size: int = 1, max_size: int = 10)` | `Repository` and `RateLimiter` backed by a pooled Postgres database. |
+
+### `methodos.storage.settings`
+
+Environment-driven selection of the graph-store backend.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `StorageSettings` | dataclass | `(*, backend: str, home: Path, postgres_dsn: str = '', vector_dim: int \| None = None)` | Validated-on-open graph-store configuration. |
+
+### `methodos.storage.sqlite`
+
+SQLite graph store: the production default for single-host deployments.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `SQLITE_MIGRATIONS` | attribute | `= MigrationRunner((Migration(version=1, statements=()),))` |  |
+| `SQLITE_REQUIRED_TABLES` | attribute | `= frozenset({'schema_meta', 'graphs', 'trajectories', 'snap...` |  |
+| `SQLITE_SCHEMA` | attribute | `: str` |  |
+| `SQLITE_SCHEMA_VERSION` | attribute | `: int` |  |
+| `SQLiteRepository` | class | `(*, db_path: Path, vector_index: VectorIndex \| None = None)` | `Repository`, `RateLimiter` and `BackupStore` backed by one SQLite file. |
+
+### `methodos.storage.tracing`
+
+OpenTelemetry spans around storage operations.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `StorageTracer` | dataclass | `(backend: str)` | Opens `methodos.storage.<operation>` spans for one backend. |
+
+### `methodos.storage.vector`
+
+Semantic-search indexes for graph nodes.
+
+| Name | Kind | Signature | Summary |
+|---|---|---|---|
+| `SilentVectorIndex` | class |  | Default `VectorIndex` with zero side effects. |
+| `SqliteVecIndex` | class | `(*, db_path: Path, dim: int)` | `VectorIndex` backed by a sqlite-vec `vec0` virtual table. |
+| `VectorIndex` | protocol | `upsert(), query()` | Synchronous semantic-search capability. |
+
+## REST endpoints
+
+From the OpenAPI document of `ApiApplication` (methodos). A running service serves the full schema at `/openapi.json` and interactive docs at `/docs`. Every error response uses the `ErrorResponse` envelope. Protected endpoints also take `X-API-Key` (and optionally `X-Tenant-ID`), which the middleware checks before the route runs; `POST /v1/graphs/{graph_id}/evolve` accepts an optional `Idempotency-Key`. The Headers column lists the headers declared in the schema.
+
+| Method | Path | Headers | Request body | Success response | Summary |
+|---|---|---|---|---|---|
+| `GET` | `/health` |  |  | 200 `HealthResponse` | Health |
+| `GET` | `/ready` |  |  | 200 `ReadinessResponse` | Ready |
+| `GET` | `/v1/evolution/jobs/{job_id}` |  |  | 200 `EvolutionJobStatus` | Evolution Job Status |
+| `POST` | `/v1/graphs` |  | `GraphCreateRequest` | 201 `ProceduralGraph` | Create Graph |
+| `GET` | `/v1/graphs/{graph_id}` |  |  | 200 `ProceduralGraph` | Get Graph |
+| `PUT` | `/v1/graphs/{graph_id}` | `If-Match` | `ProceduralGraph` | 200 `ProceduralGraph` | Update Graph |
+| `POST` | `/v1/graphs/{graph_id}/evolve` |  | `EvolveRequest` | 202 `EvolveResponse` | Evolve Graph |
+| `POST` | `/v1/graphs/{graph_id}/guidance` |  | `GuidanceRequest` | 200 `GuidanceResponse` | Get Guidance |
+| `POST` | `/v1/graphs/{graph_id}/rollback/{tag}` | `If-Match` |  | 200 `ProceduralGraph` | Rollback Graph |
+| `POST` | `/v1/graphs/{graph_id}/snapshot/{tag}` | `If-Match` |  | 201 `SnapshotResponse` | Snapshot Graph |
+| `GET` | `/metrics` |  |  | 200 | Prometheus metrics in text exposition format. |
