@@ -126,7 +126,7 @@ class EvolutionEngine:
         val_tasks: Sequence[Task],
         solver: Solver,
         k_rounds: int = 10,
-        l_max_tokens: int = 8000,
+        l_max_tokens: int = Refiner.DEFAULT_L_MAX_TOKENS,
         rejection_memory_size: int = 32,
         allow_cycles: bool = False,
         max_steps: int = 50,
@@ -144,7 +144,7 @@ class EvolutionEngine:
             val_tasks: Tasks used to score candidate graphs.
             solver: Host agent decision function.
             k_rounds: Number of evolution rounds.
-            l_max_tokens: Refiner context budget.
+            l_max_tokens: Refiner trace budget `L_max` in tokens.
             rejection_memory_size: Capacity of the rejection FIFO.
             allow_cycles: Permit cycles in candidate graphs.
             max_steps: Per-rollout step cap.

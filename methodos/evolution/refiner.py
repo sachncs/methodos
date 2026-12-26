@@ -115,9 +115,12 @@ class Refiner:
 
     Attributes:
         llm: Refiner backend.
-        context_tokens: Token budget for the trace tail in the prompt.
+        context_tokens: Token budget `L_max` for the trace tail in the prompt.
         parser: Converts the reply into edits.
     """
+
+    DEFAULT_L_MAX_TOKENS: ClassVar[int] = 8000
+    """Default `L_max`; the paper leaves the value unstated."""
 
     SYSTEM_PROMPT: ClassVar[str] = """\
 You are a procedural-graph refiner. Given successful and failed execution \
@@ -151,7 +154,7 @@ Return ONLY the JSON array. No prose, no markdown fences.
 """
 
     llm: LLMClient
-    context_tokens: int = 6000
+    context_tokens: int = DEFAULT_L_MAX_TOKENS
     parser: RefinerResponseParser = RefinerResponseParser()
 
     def user_prompt(

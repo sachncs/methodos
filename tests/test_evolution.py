@@ -787,6 +787,10 @@ class TestEvolutionEngineConstruction:
         gate = PairedBootstrapGate(resamples=100)
         assert self.engine(gate=gate).gate is gate
 
+    def test_engine_and_refiner_share_one_l_max_default(self) -> None:
+        assert self.engine().refiner.context_tokens == Refiner.DEFAULT_L_MAX_TOKENS == 8000
+        assert Refiner(llm=ScriptedLLM()).context_tokens == Refiner.DEFAULT_L_MAX_TOKENS
+
     def test_defaults_to_binary_scorer(self) -> None:
         assert isinstance(self.engine().runner.scorer, BinaryScorer)
 
