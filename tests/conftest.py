@@ -20,6 +20,7 @@ Engineering:
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -35,6 +36,14 @@ from methodos.schema import (
     Node,
     ProceduralGraph,
     Relation,
+)
+
+# Modules that import the optional `eval` extra are skipped at collection
+# time when it is not installed, so `pytest` works with only `[dev]`.
+collect_ignore = (
+    []
+    if importlib.util.find_spec("datasets") is not None
+    else ["test_eval_hotpotqa.py", "test_live_llm.py"]
 )
 
 
