@@ -1,44 +1,41 @@
 """`PGAdapter`: wraps a `Solver` with on-demand procedural guidance.
 
-This module implements the runtime inference half of the paper (paper §3.2):
-locate → extract → generate. The graph passed in is FROZEN for the
-lifetime of the adapter; evolution produces a new graph + a new adapter.
+This module implements the runtime inference half of the paper (§3.2):
+locate → extract → generate. The graph passed in is frozen for the lifetime
+of the adapter; evolution produces a new graph and a new adapter.
 
-Engineering notes:
-- `AgentState` is a frozen slotted dataclass: hashable, immutable, low
-  memory overhead. Solvers receive it as the only mutable surface.
-- `Solver` is a `typing.Protocol` — any object with `async def step(state)`
-  satisfying the signature is accepted. No ABCs.
-- `GuidanceCache` is an LRU keyed by `(graph.id, last_action, last_obs)`.
-- Public cache state is intentional so callers can inspect hit/miss behavior;
-  implementation-only attributes follow the one-leading-underscore convention.
+`AgentState` is a frozen slotted dataclass and the only surface a solver
+sees. `Solver` is a runtime-checkable `Protocol`: any object with
+`async def step(state)` is accepted. `GuidanceCache` is an LRU keyed by
+`(graph.id, last_action, last_obs)` whose hit and miss counters are public.
 """
 
 from __future__ import annotations
 
-import logging
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+
+import structlog
 
 from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import GuidanceGenerator
 from methodos.llm import LLMClient
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class AgentState:
     """State passed to a Solver at each step.
 
     Attributes:
-        query: the original user query, unchanged across the run.
-        trajectory: ((action, observation), ...) tuples in order.
-        context: pre-formatted context block the solver should include
-            when constructing its prompt. methodos injects the procedural
-            guidance here; hosts may append tool schemas or other context.
+        query: The original user query, unchanged across the run.
+        trajectory: `((action, observation), ...)` tuples in order.
+        context: Pre-formatted context block the solver should include when
+            constructing its prompt. methodos injects the procedural guidance
+            here; hosts may append tool schemas or other context.
     """
 
     query: str
@@ -51,15 +48,28 @@ class Solver(Protocol):
     """Contract for the host agent's decision function."""
 
     async def step(self, state: AgentState) -> str:
-        """Return the next action name given the current state."""
+        """Return the next action name given the current state.
+
+        Args:
+            state: Query, trajectory and guidance context for this step.
+
+        Returns:
+            The next action name.
+        """
         ...
 
 
 class GuidanceCache:
     """LRU cache for generated guidance.
 
-    Keyed by `(graph_id, last_action, last_obs)`. Defaults to 256 entries
-    with FIFO eviction on overflow.
+    Keyed by `(graph_id, last_action, last_obs)`; the least recently used
+    entry is evicted on overflow.
+
+    Attributes:
+        max_size: Capacity.
+        store: Entries, least recently used first.
+        hits: Number of `get` calls that found an entry.
+        misses: Number of `get` calls that found none.
     """
 
     def __init__(self, max_size: int = 256) -> None:
@@ -67,6 +77,9 @@ class GuidanceCache:
 
         Args:
             max_size: Maximum number of entries; must be positive.
+
+        Raises:
+            ValueError: If `max_size` is not positive.
         """
         if max_size <= 0:
             raise ValueError(f"max_size must be positive, got {max_size}")
@@ -76,7 +89,14 @@ class GuidanceCache:
         self.misses = 0
 
     def get(self, key: tuple[str, str, str]) -> str | None:
-        """Return cached guidance or `None`; bump LRU position on hit."""
+        """Return cached guidance or `None`; a hit becomes most recently used.
+
+        Args:
+            key: `(graph_id, last_action, last_obs)`.
+
+        Returns:
+            The cached guidance, or `None` on a miss.
+        """
         if key not in self.store:
             self.misses += 1
             return None
@@ -85,15 +105,22 @@ class GuidanceCache:
         return self.store[key]
 
     def put(self, key: tuple[str, str, str], value: str) -> None:
-        """Insert; evict the least-recently-used entry if over capacity."""
+        """Insert or replace an entry, evicting the least recently used on overflow.
+
+        Args:
+            key: `(graph_id, last_action, last_obs)`.
+            value: Guidance text.
+        """
         self.store[key] = value
         self.store.move_to_end(key)
         while len(self.store) > self.max_size:
             self.store.popitem(last=False)
+            logger.debug("guidance_cache_evicted", max_size=self.max_size)
 
     def clear(self) -> None:
         """Drop all entries (does not reset hit/miss counters)."""
         self.store.clear()
+        logger.debug("guidance_cache_cleared")
 
     def __len__(self) -> int:
         """Return the number of cached entries."""
@@ -103,14 +130,16 @@ class GuidanceCache:
 class PGAdapter:
     """Wrap a Solver with on-demand procedural guidance.
 
-    Args:
-        solver: any object satisfying the `Solver` Protocol.
-        graph: the (frozen) procedural graph to navigate.
-        llm: backend used to translate subgraphs into guidance paragraphs.
-        guidance_hops: neighborhood radius (paper §3.2 default 2).
-        trajectory_window: number of recent trajectory steps to include
-            in the guidance prompt (default 3).
-        cache: optional `GuidanceCache`; defaults to a 256-entry LRU.
+    Attributes:
+        solver: Host agent's decision function.
+        graph: The frozen procedural graph to navigate.
+        llm: Backend used to translate subgraphs into guidance paragraphs.
+        guidance_hops: Neighbourhood radius.
+        trajectory_window: Recent trajectory steps included in the prompt.
+        cache: Guidance cache.
+        matcher: Locates the active node from the last action.
+        extractor: Extracts the active node's neighbourhood.
+        generator: Writes the guidance paragraph.
     """
 
     def __init__(
@@ -129,10 +158,13 @@ class PGAdapter:
             solver: Host agent's decision function.
             graph: Procedural graph to navigate.
             llm: Backend used to translate subgraphs into guidance.
-            guidance_hops: Neighborhood radius (paper §3.2 default 2).
+            guidance_hops: Neighbourhood radius (paper §3.2 default 2).
             trajectory_window: Number of recent trajectory steps to include
                 in the guidance prompt (default 3).
             cache: Optional guidance cache; defaults to a 256-entry LRU.
+
+        Raises:
+            ValueError: If `guidance_hops` or `trajectory_window` is negative.
         """
         if guidance_hops < 0:
             raise ValueError(f"guidance_hops must be non-negative, got {guidance_hops}")
@@ -144,57 +176,68 @@ class PGAdapter:
         self.guidance_hops = guidance_hops
         self.trajectory_window = trajectory_window
         self.cache: GuidanceCache = cache if cache is not None else GuidanceCache()
+        self.matcher = ActionMatcher()
+        self.extractor = NeighborhoodExtractor(hops=guidance_hops)
+        self.generator = GuidanceGenerator(llm=llm, window=trajectory_window)
 
     def cache_key(self, last_action: str, last_obs: str) -> tuple[str, str, str]:
-        """Compute the cache key for a (last_action, last_obs) pair."""
+        """Return the cache key for a `(last_action, last_obs)` pair."""
         return (self.graph.id, last_action, last_obs)
 
-    async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str:
-        """Run one agent step: guidance → solver.
+    def locate(self, last_action: str) -> ProceduralGraph:
+        """Return the neighbourhood of the node matching `last_action`.
 
-        Implements paper Eq. 2: locate the active node via `ActionMatcher`,
-        extract its h-hop neighborhood, generate the guidance paragraph
-        (cached on `(graph_id, last_action, last_obs)`), then call the
-        solver with an `AgentState` carrying the formatted context.
+        Args:
+            last_action: Most recent action, or `Start` before the first step.
+
+        Returns:
+            The h-hop neighbourhood, or the full graph when nothing matches.
+        """
+        node_id = self.matcher.match(last_action, self.graph.nodes)
+        if node_id is None:
+            return self.graph
+        return self.extractor.extract(self.graph, node_id)
+
+    async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str:
+        """Run one agent step: guidance, then the solver (paper Eq. 2).
+
+        The guidance is cached on `(graph_id, last_action, last_obs)`.
+
+        Args:
+            query: The user's original query.
+            trajectory: Action/observation pairs so far.
+
+        Returns:
+            The solver's next action.
         """
         last_action, last_obs = self.tail_key(trajectory)
-        node_id = ActionMatcher().match(last_action, self.graph.nodes)
-        sub = (
-            NeighborhoodExtractor(hops=self.guidance_hops).extract(self.graph, node_id)
-            if node_id is not None
-            else self.graph
-        )
-
         key = self.cache_key(last_action, last_obs)
-        cached = self.cache.get(key)
-        if cached is not None:
-            guidance = cached
-        else:
-            guidance = await GuidanceGenerator(
-                llm=self.llm, window=self.trajectory_window
-            ).generate(graph=sub, query=query, trajectory=trajectory)
+        guidance = self.cache.get(key)
+        if guidance is None:
+            guidance = await self.generator.generate(
+                graph=self.locate(last_action), query=query, trajectory=trajectory
+            )
             self.cache.put(key, guidance)
-
         state = AgentState(
             query=query,
             trajectory=tuple(trajectory),
             context=f"### PROCEDURAL GUIDANCE\n{guidance}",
         )
         action = await self.solver.step(state)
-        logger.debug("PGAdapter step: action=%r", action)
+        logger.debug(
+            "adapter_step_completed",
+            graph_id=self.graph.id,
+            last_action=last_action,
+            action=action,
+        )
         return action
 
     @staticmethod
     def tail_key(trajectory: list[tuple[str, str]]) -> tuple[str, str]:
-        """Last (action, observation) pair; synthetic Start on empty."""
+        """Return the last `(action, observation)` pair; `("Start", "")` when empty."""
         if not trajectory:
             return ("Start", "")
         return trajectory[-1]
 
 
-__all__ = [
-    "AgentState",
-    "GuidanceCache",
-    "PGAdapter",
-    "Solver",
-]
+__all__ = ["AgentState", "GuidanceCache", "PGAdapter", "Solver"]
