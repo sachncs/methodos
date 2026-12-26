@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections import defaultdict, deque
+from collections import deque
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -212,8 +212,12 @@ class ObservedSend:
 class InMemoryRateLimiter:
     """Process-local sliding one-minute window per key.
 
+    Memory stays bounded: a window never holds more than `limit` entries,
+    and buckets idle for a full window are swept at most once per window.
+
     Attributes:
         windows: Request timestamps of each key within the window.
+        swept_at: `time.monotonic()` of the last sweep of idle buckets.
         WINDOW_SECONDS: Window length.
     """
 
@@ -221,7 +225,8 @@ class InMemoryRateLimiter:
 
     def __init__(self) -> None:
         """Initialize empty windows."""
-        self.windows: defaultdict[str, deque[float]] = defaultdict(deque)
+        self.windows: dict[str, deque[float]] = {}
+        self.swept_at = time.monotonic()
 
     async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
         """Consume one request in the current window of `key`.
@@ -234,13 +239,41 @@ class InMemoryRateLimiter:
             `(allowed, retry_after_seconds)`.
         """
         now = time.monotonic()
-        window = self.windows[key]
-        while window and now - window[0] >= self.WINDOW_SECONDS:
-            window.popleft()
+        if now - self.swept_at >= self.WINDOW_SECONDS:
+            self.sweep(now)
+        window = self.windows.setdefault(key, deque())
+        self.expire(window, now)
         allowed = len(window) < limit
         if allowed:
             window.append(now)
+        elif not window:
+            del self.windows[key]
         return allowed, self.WINDOW_SECONDS
+
+    def expire(self, window: deque[float], now: float) -> bool:
+        """Drop timestamps older than the window.
+
+        Args:
+            window: Timestamps of one bucket, oldest first.
+            now: Current `time.monotonic()`.
+
+        Returns:
+            Whether the window is empty afterwards.
+        """
+        while window and now - window[0] >= self.WINDOW_SECONDS:
+            window.popleft()
+        return not window
+
+    def sweep(self, now: float) -> None:
+        """Remove every bucket whose requests have all left the window.
+
+        Args:
+            now: Current `time.monotonic()`.
+        """
+        idle = [key for key, window in self.windows.items() if self.expire(window, now)]
+        for key in idle:
+            del self.windows[key]
+        self.swept_at = now
 
 
 class RequestHardeningMiddleware:
@@ -251,7 +284,8 @@ class RequestHardeningMiddleware:
         authenticator: Resolves the tenant and roles of a request.
         rate_limiter: Shared or process-local rate limiter.
         errors: Builds error envelopes.
-        rate_limit_per_minute: Requests per minute per client; 0 disables.
+        rate_limit_per_minute: Requests per minute per client address and
+            per API key; 0 disables.
         max_body_bytes: Largest accepted request body.
         body_read_timeout_seconds: Deadline for each request-body message.
         PUBLIC_PATHS: Paths exempt from rate limits and authentication.
@@ -384,10 +418,11 @@ class RequestHardeningMiddleware:
         )
         if request.url.path in self.PUBLIC_PATHS:
             return buffered
-        if self.rate_limit_per_minute:
-            await self.enforce_rate_limit(request)
+        client_host = request.client.host if request.client else "unknown"
+        await self.enforce_rate_limit(f"client:{client_host}")
         if self.authenticator.enabled:
             self.authenticate(request)
+            await self.enforce_rate_limit(f"key:{request.headers.get('x-api-key', '')}")
         return buffered
 
     def check_declared_length(self, request: Request) -> None:
@@ -409,27 +444,24 @@ class RequestHardeningMiddleware:
         if declared_length < 0 or declared_length > self.max_body_bytes:
             raise RequestRejectedError(413, "request body is too large", "request_too_large")
 
-    async def enforce_rate_limit(self, request: Request) -> None:
-        """Consume one request from the caller's rate-limit bucket.
+    async def enforce_rate_limit(self, bucket: str) -> None:
+        """Consume one request from a rate-limit bucket, when limits are on.
 
-        The bucket is the API key in tenant mode and the client host
-        otherwise.
+        Every protected request consumes from its client-address bucket
+        before authentication, so guessing keys is limited per client. An
+        authenticated request also consumes from its API-key bucket. Buckets
+        are stored as digests, never as raw keys.
 
         Args:
-            request: The incoming request.
+            bucket: `client:<host>` or `key:<api key>`.
 
         Raises:
             RequestRejectedError: 429 with `retry-after` when the bucket is empty.
         """
-        client_host = request.client.host if request.client else "unknown"
-        rate_key = (
-            hashlib.sha256(request.headers.get("x-api-key", "").encode()).hexdigest()
-            if self.authenticator.tenant_scoped
-            else client_host
-        )
+        if not self.rate_limit_per_minute:
+            return
         allowed, retry_after = await self.rate_limiter.consume_rate_limit(
-            hashlib.sha256((rate_key or client_host).encode()).hexdigest(),
-            self.rate_limit_per_minute,
+            hashlib.sha256(bucket.encode()).hexdigest(), self.rate_limit_per_minute
         )
         if not allowed:
             raise RequestRejectedError(

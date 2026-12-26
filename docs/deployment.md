@@ -50,7 +50,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `METHODOS_API_KEY_ROLES` | — | comma-separated `key=reader|writer|operator` assignments; required for every key in staging/production |
 | `METHODOS_TENANT_KEYS` | — | optional comma-separated `tenant:key` pairs; enables tenant isolation |
 | `METHODOS_TENANT_ID` | `default` | single-tenant identity when tenant keys are not configured |
-| `METHODOS_RATE_LIMIT_PER_MINUTE` | `0` | request limit; Postgres and SQLite use shared windows, filesystem remains per-process; `0` disables it |
+| `METHODOS_RATE_LIMIT_PER_MINUTE` | `0` | requests per minute per client address (checked before authentication) and per authenticated API key; Postgres and SQLite use shared windows, filesystem remains per-process; `0` disables it. Behind a reverse proxy, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` so the client address is the caller's |
 | `METHODOS_MAX_BODY_BYTES` | `1048576` | maximum streamed HTTP request body size; oversized requests return `413` |
 | `METHODOS_BODY_READ_TIMEOUT_SECONDS` | `10` | maximum wait for each request-body chunk; slow clients receive `408` |
 | `METHODOS_CORS_ORIGINS` | — | comma-separated browser origins (`https://app.example.com`); wildcards are rejected |

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
-from methodos.service import ApiApplication, ApiKeyAuthenticator, ErrorResponder
+from methodos.service import (
+    ApiApplication,
+    ApiKeyAuthenticator,
+    ErrorResponder,
+    ServiceSettings,
+)
 from methodos.service.middleware import (
     BufferedReceive,
     InMemoryRateLimiter,
@@ -98,9 +104,63 @@ class TestInMemoryRateLimiter:
 
     async def test_expires_old_requests(self) -> None:
         limiter = InMemoryRateLimiter()
-        limiter.windows["a"].append(-1000.0)
+        limiter.windows["a"] = deque([-1000.0])
         assert await limiter.consume_rate_limit("a", 1) == (True, 60)
         assert len(limiter.windows["a"]) == 1
+
+    async def test_sweeps_idle_buckets(self) -> None:
+        limiter = InMemoryRateLimiter()
+        limiter.windows = {f"idle-{index}": deque([-1000.0]) for index in range(100)}
+        limiter.swept_at = -1000.0
+        assert await limiter.consume_rate_limit("active", 1) == (True, 60)
+        assert list(limiter.windows) == ["active"]
+
+
+class RecordingRateLimiter:
+    """Rate limiter that admits every request and records each bucket."""
+
+    def __init__(self) -> None:
+        self.buckets: list[str] = []
+
+    async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
+        del limit
+        self.buckets.append(key)
+        return True, 60
+
+
+class TestRateLimitBuckets(ServiceTestCase):
+    KEY = "tenant-key-0123456789abcdef"
+
+    def test_unauthenticated_key_guessing_is_limited_per_client(
+        self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("METHODOS_TENANT_KEYS", f"acme:{self.KEY}")
+        monkeypatch.setenv("METHODOS_RATE_LIMIT_PER_MINUTE", "2")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM()).build()
+        with TestClient(app) as limited_client:
+            statuses = [
+                limited_client.get("/v1/graphs/g1", headers={"x-api-key": f"guess-{index}"})
+                for index in range(6)
+            ]
+        assert [response.status_code for response in statuses] == [401, 401] + [429] * 4
+
+    def test_authenticated_requests_also_consume_their_key_bucket(
+        self, seeded_repo: SQLiteRepository
+    ) -> None:
+        limiter = RecordingRateLimiter()
+        application = ApiApplication(
+            repo=seeded_repo,
+            llm=ScriptedLLM(),
+            settings=ServiceSettings(api_keys=(self.KEY,), rate_limit_per_minute=5),
+        )
+        application.rate_limiter = limiter
+        with TestClient(application.build()) as raw_client:
+            raw_client.get("/v1/graphs/g1", headers={"x-api-key": self.KEY})
+            raw_client.get("/v1/graphs/g1", headers={"x-api-key": "wrong"})
+        client_bucket, key_bucket, failed_client_bucket = limiter.buckets
+        assert client_bucket == failed_client_bucket
+        assert key_bucket != client_bucket
+        assert self.KEY not in key_bucket
 
 
 class TestRequestHardening(ServiceTestCase):

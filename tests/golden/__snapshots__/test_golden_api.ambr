@@ -1691,91 +1691,63 @@
     }),
     dict({
       'body': dict({
-        'edges': list([
-        ]),
-        'id': 'shared',
-        'metadata': dict({
-        }),
-        'nodes': dict({
-        }),
-        'revision': 0,
-        'schema_version': 1,
-        'terminal_ids': list([
-        ]),
+        'code': 'rate_limited',
+        'detail': 'rate limit exceeded',
+        'request_id': '<uuid>',
       }),
       'headers': dict({
         'cache-control': 'no-store',
         'content-type': 'application/json',
+        'retry-after': '60',
         'x-content-type-options': 'nosniff',
       }),
       'request': 'GET /v1/graphs/shared',
-      'status': 200,
+      'status': 429,
     }),
     dict({
       'body': dict({
-        'edges': list([
-        ]),
-        'id': 'shared',
-        'metadata': dict({
-        }),
-        'nodes': dict({
-        }),
-        'revision': 0,
-        'schema_version': 1,
-        'terminal_ids': list([
-        ]),
+        'code': 'rate_limited',
+        'detail': 'rate limit exceeded',
+        'request_id': '<uuid>',
       }),
       'headers': dict({
         'cache-control': 'no-store',
         'content-type': 'application/json',
+        'retry-after': '60',
         'x-content-type-options': 'nosniff',
       }),
       'request': 'GET /v1/graphs/shared',
-      'status': 200,
+      'status': 429,
     }),
     dict({
       'body': dict({
-        'edges': list([
-        ]),
-        'id': 'shared',
-        'metadata': dict({
-        }),
-        'nodes': dict({
-        }),
-        'revision': 0,
-        'schema_version': 1,
-        'terminal_ids': list([
-        ]),
+        'code': 'rate_limited',
+        'detail': 'rate limit exceeded',
+        'request_id': '<uuid>',
       }),
       'headers': dict({
         'cache-control': 'no-store',
         'content-type': 'application/json',
+        'retry-after': '60',
         'x-content-type-options': 'nosniff',
       }),
       'request': 'GET /v1/graphs/shared',
-      'status': 200,
+      'status': 429,
     }),
     dict({
       'body': dict({
-        'edges': list([
-        ]),
-        'id': 'shared',
-        'metadata': dict({
-        }),
-        'nodes': dict({
-        }),
-        'revision': 0,
-        'schema_version': 1,
-        'terminal_ids': list([
-        ]),
+        'code': 'rate_limited',
+        'detail': 'rate limit exceeded',
+        'request_id': '<uuid>',
       }),
       'headers': dict({
         'cache-control': 'no-store',
         'content-type': 'application/json',
+        'retry-after': '60',
         'x-content-type-options': 'nosniff',
       }),
       'request': 'GET /v1/graphs/shared',
-      'status': 200,
+      'status': 429,
     }),
     dict({
       'body': dict({

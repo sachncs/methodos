@@ -201,8 +201,9 @@ sequenceDiagram
     alt public path (/health, /ready, /metrics, /docs, /openapi.json, /redoc)
         M->>H: forward
     else protected path
-        M->>R: consume_rate_limit (when enabled)
+        M->>R: consume_rate_limit for the client address (when enabled)
         M->>A: authenticate (API key or tenant key), bind tenant_id
+        M->>R: consume_rate_limit for the API key (when enabled)
         M->>H: forward with replayed body inside methodos.http.request span
     end
     H->>A: require_role(reader / writer / operator)
