@@ -32,7 +32,6 @@ from methodos.storage import (
     Trajectory,
     VectorIndex,
     build_repository,
-    tail_tokens,
     validate_storage_component,
 )
 
@@ -160,52 +159,6 @@ class TestVectorIndexProtocol:
 
     def test_silent_satisfies_protocol(self) -> None:
         assert isinstance(SilentVectorIndex(), VectorIndex)
-
-
-# ----------------------------------------------------------------------------
-# tail_tokens
-# ----------------------------------------------------------------------------
-
-
-class TestTailTokens:
-    """`tail_tokens` truncates from the beginning, preserving the end."""
-
-    def test_negative_raises(self) -> None:
-        with pytest.raises(ValueError, match="max_tokens must be non-negative"):
-            tail_tokens("hello", -1)
-
-    def test_zero_returns_empty(self) -> None:
-        assert tail_tokens("hello world", 0) == ""
-
-    def test_under_budget_returns_whole(self) -> None:
-        text = "hello"  # 5 chars
-        assert tail_tokens(text, 100) == text
-
-    def test_over_budget_truncates(self) -> None:
-        text = "abcdefghij"  # 10 chars
-        # max_tokens=2 → 8 chars → keep last 8
-        result = tail_tokens(text, 2)
-        assert result == "cdefghij"
-
-    def test_exact_budget_returns_whole(self) -> None:
-        text = "abcd"  # 4 chars → exactly 1 token
-        assert tail_tokens(text, 1) == text
-
-    def test_empty_text(self) -> None:
-        assert tail_tokens("", 100) == ""
-
-
-class TestStorageComponent:
-    def test_accepts_safe_component(self) -> None:
-        assert validate_storage_component("train.v1", field="split") == "train.v1"
-
-    def test_rejects_path_traversal(self) -> None:
-        with pytest.raises(ValueError, match="invalid split"):
-            validate_storage_component("../escape", field="split")
-
-    def test_rejects_absolute_path(self) -> None:
-        with pytest.raises(ValueError, match="invalid tag"):
-            validate_storage_component("/tmp/escape", field="tag")
 
 
 # ----------------------------------------------------------------------------

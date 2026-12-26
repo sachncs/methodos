@@ -16,7 +16,7 @@ Each paper section is implemented at the following location.
 | §3.3 step 2 | Refiner LLM | `methodos/evolution/__init__.py::propose_edits` + `REFINER_SYSTEM_PROMPT` |
 | §3.3 step 3 | Validate candidate | `methodos/evolution/__init__.py::validate_candidate` |
 | §3.3 step 4 | Rejection memory | `methodos/evolution/__init__.py::RejectionMemory` |
-| §3.3 | `Tail_{L_max}` truncation | `methodos/evolution/__init__.py::tail_concat` (also in `repo.tail_tokens`) |
+| §3.3 | `Tail_{L_max}` truncation | `methodos/domain/text.py::TokenTail` (used by `methodos/evolution/__init__.py::tail_concat`) |
 | §3.3 | Algorithm 1 orchestration | `methodos/evolution/__init__.py::EvolutionEngine.run` |
 | §4 | Settings (`h=2`, `w=3`, 1-hop neighborhood) | `methodos/adapter.py::PGAdapter.__init__` defaults |
 | §5.1 | Main results across benchmarks | `eval/hotpotqa/` (in-repo); other benchmarks via user-implemented harnesses |

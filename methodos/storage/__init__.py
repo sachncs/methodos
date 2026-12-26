@@ -11,7 +11,6 @@ This module provides:
 - `SQLiteRepository`: production default with WAL + FK + indices.
 - `PostgresRepository`: optional pooled backend for horizontally scaled service deployments.
 - `SqliteVecIndex`: sqlite-vec integration for semantic search.
-- `tail_tokens`: token-aware truncation helper (also used by evolution).
 - `build_repository()`: env-driven factory selecting backend.
 
 Engineering notes:
@@ -290,23 +289,6 @@ class SilentVectorIndex:
 # ----------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------
-
-
-def tail_tokens(text: str, max_tokens: int) -> str:
-    """Truncate `text` from the BEGINNING, preserving the end (max_tokens chars).
-
-    Approximation: 1 token ≈ 4 characters. Used by both repository
-    truncation (e.g., long trajectory logs) and by evolution's refiner
-    prompt context (paper's `Tail_{L_max}`).
-    """
-    if max_tokens < 0:
-        raise ValueError(f"max_tokens must be non-negative, got {max_tokens}")
-    if max_tokens == 0:
-        return ""
-    char_budget = max_tokens * 4
-    if len(text) <= char_budget:
-        return text
-    return text[-char_budget:]
 
 
 def validate_storage_component(value: str, *, field: str) -> str:
@@ -1699,6 +1681,5 @@ __all__ = [
     "VectorIndex",
     "VersionedRepository",
     "build_repository",
-    "tail_tokens",
     "validate_storage_component",
 ]

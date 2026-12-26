@@ -41,6 +41,7 @@ from methodos.domain.schema import (
     EditUpdateAttr,
     ProceduralGraph,
 )
+from methodos.domain.text import TokenTail
 from methodos.llm import LLMClient
 from methodos.storage import (
     EvolutionAuditRepository,
@@ -194,11 +195,7 @@ def tail_concat(traces: Iterable[Trajectory], max_tokens: int) -> str:
         chunks.append(f"# Task: {traj.task.query} | score: {traj.score}\n")
         for action, obs in traj.steps:
             chunks.append(f"  A: {action}\n  O: {obs}\n")
-    full = "\n".join(chunks)
-    char_budget = max_tokens * 4
-    if len(full) <= char_budget:
-        return full
-    return full[-char_budget:]
+    return TokenTail(max_tokens=max_tokens).truncate("\n".join(chunks))
 
 
 async def propose_edits(
