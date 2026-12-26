@@ -7,9 +7,9 @@ of the adapter; evolution produces a new graph and a new adapter.
 `AgentState` is a frozen slotted dataclass and the only surface a solver
 sees. `Solver` is a runtime-checkable `Protocol`: any object with
 `async def step(state)` is accepted. `GuidanceCache` is an LRU keyed by
-`GuidanceKey`, which holds every input of the guidance prompt: the graph id,
-the query, the last action (which selects the subgraph) and the trajectory
-window. Its hit and miss counters are public.
+`GuidanceKey`, which holds every input of the guidance prompt: the graph id
+and revision, the neighbourhood radius, the query, the last action (which
+selects the subgraph) and the trajectory window. Its hit and miss counters are public.
 """
 
 from __future__ import annotations
@@ -67,12 +67,16 @@ class GuidanceKey:
 
     Attributes:
         graph_id: Id of the graph the guidance describes.
+        revision: Revision of that graph, so a saved change misses the cache.
+        hops: Neighbourhood radius used to extract the rendered subgraph.
         query: The user's original query.
         last_action: Most recent action, which selects the subgraph.
         window: The trajectory steps shown in the prompt, oldest first.
     """
 
     graph_id: str
+    revision: int
+    hops: int
     query: str
     last_action: str
     window: tuple[tuple[str, str], ...]
@@ -216,12 +220,14 @@ class PGAdapter:
             trajectory: Action/observation pairs so far.
 
         Returns:
-            The key over the graph id, query, last action and the last
-            `trajectory_window` steps.
+            The key over the graph id and revision, `guidance_hops`, the
+            query, the last action and the last `trajectory_window` steps.
         """
         window = tuple(trajectory[-self.trajectory_window :]) if self.trajectory_window else ()
         return GuidanceKey(
             graph_id=self.graph.id,
+            revision=self.graph.revision,
+            hops=self.guidance_hops,
             query=query,
             last_action=self.last_action(trajectory),
             window=window,

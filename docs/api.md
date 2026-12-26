@@ -53,7 +53,7 @@ methodos — self-evolving procedural graph adapter for LLM agents.
 |---|---|---|---|
 | `AgentState` | dataclass | `(*, query: str, trajectory: tuple[tuple[str, str], ...], context: str)` | State passed to a Solver at each step. |
 | `GuidanceCache` | class | `(max_size: int = 256)` | LRU cache for generated guidance. |
-| `GuidanceKey` | dataclass | `(*, graph_id: str, query: str, last_action: str, window: tuple[tuple[str, str], ...])` | Cache key covering every input of one guidance prompt. |
+| `GuidanceKey` | dataclass | `(*, graph_id: str, revision: int, hops: int, query: str, last_action: str, window: tuple[tuple[str, str], ...])` | Cache key covering every input of one guidance prompt. |
 | `PGAdapter` | class | `(*, solver: Solver, graph: ProceduralGraph, llm: LLMClient, guidance_hops: int = 2, trajectory_window: int = 3, cache: GuidanceCache \| None = None)` | Wrap a Solver with on-demand procedural guidance. |
 | `Solver` | protocol | `step()` | Contract for the host agent's decision function. |
 

@@ -88,7 +88,14 @@ class TestGuidanceCache:
 
     @staticmethod
     def key(observation: str) -> GuidanceKey:
-        return GuidanceKey(graph_id="g", query="q", last_action="a", window=(("a", observation),))
+        return GuidanceKey(
+            graph_id="g",
+            revision=0,
+            hops=2,
+            query="q",
+            last_action="a",
+            window=(("a", observation),),
+        )
 
     def test_empty_cache(self) -> None:
         cache = GuidanceCache()
@@ -343,7 +350,9 @@ class TestPGAdapterCacheKey:
 
     def test_empty_trajectory_keys_on_start(self) -> None:
         key = self.adapter().cache_key("q", [])
-        assert key == GuidanceKey(graph_id="test", query="q", last_action="Start", window=())
+        assert key == GuidanceKey(
+            graph_id="test", revision=0, hops=2, query="q", last_action="Start", window=()
+        )
 
     def test_key_holds_the_trajectory_window(self) -> None:
         trajectory = [("a", "1"), ("b", "2"), ("c", "3")]
@@ -355,6 +364,32 @@ class TestPGAdapterCacheKey:
         key = self.adapter(window=0).cache_key("q", [("a", "1")])
         assert key.window == ()
         assert key.last_action == "a"
+
+    async def test_shared_cache_misses_on_a_different_revision(self) -> None:
+        llm = ScriptedLLM(responses=["g1", "g2"])
+        cache = GuidanceCache()
+        graph = SampleGraphs.three_node()
+        for revision in (0, 1):
+            await PGAdapter(
+                solver=StaticSolver(),
+                graph=graph.model_copy(update={"revision": revision}),
+                llm=llm,
+                cache=cache,
+            ).step(query="q", trajectory=[("start", "")])
+        assert len(llm.calls) == 2
+
+    async def test_shared_cache_misses_on_different_guidance_hops(self) -> None:
+        llm = ScriptedLLM(responses=["g1", "g2"])
+        cache = GuidanceCache()
+        for hops in (0, 2):
+            await PGAdapter(
+                solver=StaticSolver(),
+                graph=SampleGraphs.three_node(),
+                llm=llm,
+                cache=cache,
+                guidance_hops=hops,
+            ).step(query="q", trajectory=[("start", "")])
+        assert len(llm.calls) == 2
 
     async def test_cache_miss_on_different_query(self) -> None:
         llm = ScriptedLLM(responses=["g1", "g2"])
