@@ -43,7 +43,7 @@ from starlette.types import Message
 from methodos import __version__
 from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
-from methodos.guidance import generate_guidance
+from methodos.guidance import GuidanceGenerator
 from methodos.jobs import (
     EvolutionJobMetricsStore,
     EvolutionJobWorker,
@@ -1046,12 +1046,10 @@ def create_app(
         )
 
         steps = request.trajectory
-        guidance = await generate_guidance(
-            llm=llm,
+        guidance = await GuidanceGenerator(llm=llm, window=request.window).generate(
             graph=sub,
             query=request.query,
             trajectory=steps,
-            window=request.window,
             budget_scope=f"{request_tenant(http_request)}:{graph_id}",
         )
         return GuidanceResponse(guidance=guidance)

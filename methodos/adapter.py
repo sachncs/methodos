@@ -23,7 +23,7 @@ from typing import Protocol, runtime_checkable
 
 from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
-from methodos.guidance import generate_guidance
+from methodos.guidance import GuidanceGenerator
 from methodos.llm import LLMClient
 
 logger = logging.getLogger(__name__)
@@ -170,13 +170,9 @@ class PGAdapter:
         if cached is not None:
             guidance = cached
         else:
-            guidance = await generate_guidance(
-                llm=self.llm,
-                graph=sub,
-                query=query,
-                trajectory=trajectory,
-                window=self.trajectory_window,
-            )
+            guidance = await GuidanceGenerator(
+                llm=self.llm, window=self.trajectory_window
+            ).generate(graph=sub, query=query, trajectory=trajectory)
             self.cache.put(key, guidance)
 
         state = AgentState(

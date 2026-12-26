@@ -1,31 +1,37 @@
-"""Procedural guidance generation: paper §3.2.
+"""Procedural guidance generation (paper §3.2, Eq. 2).
 
-`generate_guidance` translates a localized subgraph plus the agent's
-recent trajectory into a concise situational paragraph that biases the
-solver's next action without dictating it.
-
-The function is intentionally side-effect-free aside from the LLM call;
-the graph is frozen during inference (per the paper).
-
-Engineering notes:
-- All names are public. No `_foo()` markers — the helpers are useful
-  primitives that callers may want to import directly for custom
-  guidance pipelines.
-- No lazy imports; LLMClient is a top-level import.
+`GuidancePrompt` renders a localized subgraph and the agent's recent
+trajectory into the guidance prompt; `GuidanceGenerator` sends it to the LLM
+and returns a concise situational paragraph that biases the solver's next
+action without dictating it. The graph is frozen during inference.
 """
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import ClassVar
+
+import structlog
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.llm import LLMClient
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
-GUIDANCE_SYSTEM_PROMPT: str = """\
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GuidancePrompt:
+    """The guidance prompt for one agent step.
+
+    Attributes:
+        graph: Localized subgraph (or the full graph as fallback).
+        query: The user's original query.
+        trajectory: Action/observation pairs so far, oldest first.
+        window: Number of most recent pairs to include; non-negative.
+    """
+
+    SYSTEM_PROMPT: ClassVar[str] = """\
 You translate a procedural subgraph into a brief situational hint for an \
 LLM agent.
 
@@ -47,95 +53,126 @@ trajectory context.
 Respond with the guidance paragraph only. No preamble, no JSON, no markdown.
 """
 
+    graph: ProceduralGraph
+    query: str
+    trajectory: tuple[tuple[str, str], ...]
+    window: int = 3
 
-def format_graph_for_prompt(graph: ProceduralGraph) -> str:
-    """Serialize a subgraph into a token-efficient textual form.
+    def __post_init__(self) -> None:
+        """Reject negative windows.
 
-    Format:
-        # Subgraph: <id>
-        # Nodes (<n>):
-          - <id>: <description>
-        # Edges (<n>):
-          - <src> --<relation>--> <dst>
-              condition: <text>
-              guidance:   <text>
-              pitfalls:   <text>
+        Raises:
+            ValueError: If `window` is negative.
+        """
+        if self.window < 0:
+            raise ValueError(f"window must be non-negative, got {self.window}")
+
+    def graph_text(self) -> str:
+        """Serialize the subgraph into a token-efficient textual form.
+
+        Returns:
+            A header line, one line per node and one block per edge with its
+            condition, guidance and pitfalls.
+        """
+        lines = [
+            f"# Subgraph: {self.graph.id}",
+            f"# Nodes ({len(self.graph.nodes)}):",
+            *(
+                f"  - {node_id}: {node.description or '(no description)'}"
+                for node_id, node in self.graph.nodes.items()
+            ),
+            f"# Edges ({len(self.graph.edges)}):",
+            *(
+                f"  - {edge.src} --{edge.relation.value}--> {edge.dst}\n"
+                f"      condition: {edge.attribute.condition}\n"
+                f"      guidance:   {edge.attribute.guidance}\n"
+                f"      pitfalls:   {edge.attribute.pitfalls}"
+                for edge in self.graph.edges
+            ),
+        ]
+        return "\n".join(lines)
+
+    def trajectory_text(self) -> str:
+        """Format the last `window` action/observation pairs.
+
+        Returns:
+            Numbered ACTION/OBS lines, or `(no prior actions)` when empty.
+        """
+        recent = self.trajectory[-self.window :] if self.window > 0 else ()
+        if not recent:
+            return "(no prior actions)"
+        lines: list[str] = []
+        for index, (action, observation) in enumerate(recent, start=1):
+            lines.append(f"Step {index}: ACTION: {action}")
+            lines.append(f"         OBS:    {observation}")
+        return "\n".join(lines)
+
+    def user_prompt(self) -> str:
+        """Return the user message: query, recent trajectory, then the subgraph."""
+        return (
+            f"# Original Query\n{self.query}\n\n"
+            f"# Recent Trajectory\n{self.trajectory_text()}\n\n"
+            f"{self.graph_text()}"
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GuidanceGenerator:
+    """Computes the guidance paragraph `g_t` with an LLM.
+
+    Localization is the caller's job (`ActionMatcher` and
+    `NeighborhoodExtractor`); the graph passed to `generate` is already the
+    subgraph to describe.
+
+    Attributes:
+        llm: Backend that writes the guidance.
+        window: Number of recent trajectory steps to include in the prompt.
     """
-    lines: list[str] = []
-    lines.append(f"# Subgraph: {graph.id}")
-    lines.append(f"# Nodes ({len(graph.nodes)}):")
-    for node_id, node in graph.nodes.items():
-        description = node.description or "(no description)"
-        lines.append(f"  - {node_id}: {description}")
-    lines.append(f"# Edges ({len(graph.edges)}):")
-    for edge in graph.edges:
-        attr = edge.attribute
-        lines.append(
-            f"  - {edge.src} --{edge.relation.value}--> {edge.dst}\n"
-            f"      condition: {attr.condition}\n"
-            f"      guidance:   {attr.guidance}\n"
-            f"      pitfalls:   {attr.pitfalls}"
+
+    llm: LLMClient
+    window: int = 3
+
+    async def generate(
+        self,
+        *,
+        graph: ProceduralGraph,
+        query: str,
+        trajectory: Iterable[tuple[str, str]],
+        budget_scope: str | None = None,
+    ) -> str:
+        """Return the guidance paragraph for the current step.
+
+        Args:
+            graph: Localized subgraph.
+            query: The user's original query.
+            trajectory: Action/observation pairs so far, oldest first.
+            budget_scope: Token-budget scope; omitted from the LLM call when
+                `None` so clients without budgets keep working.
+
+        Returns:
+            The LLM's guidance text.
+
+        Raises:
+            ValueError: If `window` is negative.
+        """
+        prompt = GuidancePrompt(
+            graph=graph, query=query, trajectory=tuple(trajectory), window=self.window
         )
-    return "\n".join(lines)
+        if budget_scope is None:
+            response = await self.llm.complete(
+                system=GuidancePrompt.SYSTEM_PROMPT,
+                user=prompt.user_prompt(),
+                temperature=0.0,
+            )
+        else:
+            response = await self.llm.complete(
+                system=GuidancePrompt.SYSTEM_PROMPT,
+                user=prompt.user_prompt(),
+                temperature=0.0,
+                budget_scope=budget_scope,
+            )
+        logger.debug("guidance_generated", graph_id=graph.id, chars=len(response))
+        return response
 
 
-def format_trajectory_window(trajectory: Iterable[tuple[str, str]], window: int) -> str:
-    """Format the last `window` action/observation pairs for the prompt."""
-    if window < 0:
-        raise ValueError(f"window must be non-negative, got {window}")
-    materialized = list(trajectory)
-    recent = materialized[-window:] if window > 0 else []
-    if not recent:
-        return "(no prior actions)"
-    lines: list[str] = []
-    for index, (action, observation) in enumerate(recent, start=1):
-        lines.append(f"Step {index}: ACTION: {action}")
-        lines.append(f"         OBS:    {observation}")
-    return "\n".join(lines)
-
-
-async def generate_guidance(
-    *,
-    llm: LLMClient,
-    graph: ProceduralGraph,
-    query: str,
-    trajectory: Iterable[tuple[str, str]],
-    window: int = 3,
-    budget_scope: str | None = None,
-) -> str:
-    """Compute guidance `g_t` for the current step (paper Eq. 2).
-
-    Implements the "extract → generate" half of the locate→extract→generate
-    pipeline. `locate` is performed by the caller (typically
-    `methodos.domain.graph.match_node`) so the graph passed here is already the
-    localized subgraph (or the full graph as fallback per paper §3.2).
-    """
-    graph_text = format_graph_for_prompt(graph)
-    trajectory_text = format_trajectory_window(trajectory, window)
-    user_prompt = (
-        f"# Original Query\n{query}\n\n# Recent Trajectory\n{trajectory_text}\n\n{graph_text}"
-    )
-
-    if budget_scope is None:
-        response = await llm.complete(
-            system=GUIDANCE_SYSTEM_PROMPT,
-            user=user_prompt,
-            temperature=0.0,
-        )
-    else:
-        response = await llm.complete(
-            system=GUIDANCE_SYSTEM_PROMPT,
-            user=user_prompt,
-            temperature=0.0,
-            budget_scope=budget_scope,
-        )
-    logger.debug("generated guidance: %d chars", len(response))
-    return response
-
-
-__all__ = [
-    "GUIDANCE_SYSTEM_PROMPT",
-    "format_graph_for_prompt",
-    "format_trajectory_window",
-    "generate_guidance",
-]
+__all__ = ["GuidanceGenerator", "GuidancePrompt"]
