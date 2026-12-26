@@ -23,6 +23,7 @@ from methodos.storage import (
     Task,
     Trajectory,
 )
+from tests.support.base import MethodosTestCase
 
 
 class RecordingEvaluation:
@@ -47,7 +48,7 @@ class RecordingServer:
         self.calls.append((args, kwargs))
 
 
-class CliTestCase:
+class CliTestCase(MethodosTestCase):
     """Base class providing the CLI runner and seeded repositories."""
 
     @pytest.fixture

@@ -5,23 +5,15 @@ from __future__ import annotations
 import io
 import json
 import logging
-from collections.abc import Iterator
 
 import pytest
 import structlog
 
 from methodos.logs import LoggingConfigurator, StandardErrorHandler
+from tests.support.base import MethodosTestCase
 
 
-class TestLoggingConfigurator:
-    @pytest.fixture(autouse=True)
-    def restore_logging(self) -> Iterator[None]:
-        root = logging.getLogger()
-        handlers, level = list(root.handlers), root.level
-        yield
-        root.handlers, root.level = handlers, level
-        structlog.reset_defaults()
-
+class TestLoggingConfigurator(MethodosTestCase):
     def test_json_output_renders_structlog_and_stdlib_records(self) -> None:
         stream = io.StringIO()
         LoggingConfigurator(json_output=True, stream=stream).configure()
@@ -83,7 +75,7 @@ class TestLoggingConfigurator:
             LoggingConfigurator.from_env()
 
 
-class TestStandardErrorHandler:
+class TestStandardErrorHandler(MethodosTestCase):
     def test_follows_swapped_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
         first, second = io.StringIO(), io.StringIO()
         handler = StandardErrorHandler()

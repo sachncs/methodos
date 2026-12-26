@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from methodos.cli import cli
 from tests.golden.normalizer import GoldenNormalizer
+from tests.support.base import MethodosTestCase
 
 
 class GoldenCliRunner:
@@ -41,7 +42,7 @@ class GoldenCliRunner:
         }
 
 
-class TestGoldenCli:
+class TestGoldenCli(MethodosTestCase):
     """CLI text and behaviour must not change during refactoring."""
 
     COMMANDS = (
@@ -90,7 +91,7 @@ class TestGoldenCli:
         assert outputs == snapshot
 
 
-class TestGoldenBackup:
+class TestGoldenBackup(MethodosTestCase):
     """Backup, verification and restore must keep their contract."""
 
     def test_sqlite_round_trip(self, tmp_path: Path, snapshot: SnapshotAssertion) -> None:
