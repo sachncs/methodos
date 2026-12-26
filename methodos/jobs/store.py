@@ -92,8 +92,12 @@ class JobRequest:
 
 
 @runtime_checkable
-class EvolutionJobStore(Protocol):
-    """Persistence port for queue runners."""
+class JobStore(Protocol):
+    """Persistence port for evolution-job queue runners.
+
+    Implementations persist jobs durably, fence workers with renewable leases,
+    recover abandoned leases and report low-cardinality queue metrics.
+    """
 
     async def create_or_get(
         self,
@@ -105,15 +109,41 @@ class EvolutionJobStore(Protocol):
         max_active_jobs: int | None = None,
         max_active_jobs_per_graph: int | None = None,
     ) -> EvolutionJob:
-        """Create a job or return the existing job for an idempotency key."""
+        """Create a job or return the existing job for an idempotency key.
+
+        Args:
+            graph_id: Graph the evolution runs against.
+            k_rounds: Number of evolution rounds requested.
+            idempotency_key: Caller-supplied deduplication key, if any.
+            tenant_id: Owning tenant, or `None` for unscoped jobs.
+            max_active_jobs: Active-job quota for the tenant, if enforced.
+            max_active_jobs_per_graph: Active-job quota per graph, if enforced.
+
+        Returns:
+            The new job, or the existing job for the idempotency key.
+        """
         ...
 
     async def get(self, job_id: str) -> EvolutionJob | None:
-        """Return a job by id, or `None` when it is unknown."""
+        """Return a job by id, or `None` when it is unknown.
+
+        Args:
+            job_id: Identifier of the job.
+
+        Returns:
+            The job, or `None` when it is unknown.
+        """
         ...
 
     async def claim_next(self, *, lease_seconds: float = 300.0) -> EvolutionJob | None:
-        """Atomically claim the oldest queued job with a lease."""
+        """Atomically claim the oldest queued job with a lease.
+
+        Args:
+            lease_seconds: Duration of the new worker lease.
+
+        Returns:
+            The claimed job, or `None` when no job is queued.
+        """
         ...
 
     async def update(
@@ -124,35 +154,51 @@ class EvolutionJobStore(Protocol):
         detail: str | None = None,
         lease_token: str | None = None,
     ) -> EvolutionJob:
-        """Update status atomically and return the new record."""
+        """Update status atomically and return the new record.
+
+        Args:
+            job_id: Identifier of the job.
+            status: New status, one of `JOB_STATUSES`.
+            detail: Note describing the transition.
+            lease_token: Fencing token required to own the job, if any.
+
+        Returns:
+            The updated job.
+        """
         ...
 
     async def renew_lease(
         self, job_id: str, lease_token: str, *, lease_seconds: float
     ) -> EvolutionJob:
-        """Extend an owned running-job lease or raise `JobLeaseLostError`."""
+        """Extend an owned running-job lease or raise `JobLeaseLostError`.
+
+        Args:
+            job_id: Identifier of the job.
+            lease_token: Fencing token of the current lease.
+            lease_seconds: New lease duration from now.
+
+        Returns:
+            The job with its extended lease.
+        """
         ...
-
-    async def counts(self) -> EvolutionJobCounts:
-        """Return low-cardinality counts by operational state."""
-        ...
-
-
-@runtime_checkable
-class EvolutionJobLeaseStore(EvolutionJobStore, Protocol):
-    """Optional store capability for recovering abandoned worker leases."""
 
     async def recover_expired(self, *, max_attempts: int) -> int:
-        """Requeue expired jobs or fail them after bounded attempts."""
+        """Requeue expired jobs or fail them after bounded attempts.
+
+        Args:
+            max_attempts: Claims after which an expired job fails instead.
+
+        Returns:
+            The number of recovered jobs.
+        """
         ...
 
-
-@runtime_checkable
-class EvolutionJobMetricsStore(EvolutionJobStore, Protocol):
-    """Optional store capability for queue-depth metrics."""
-
     async def counts(self) -> EvolutionJobCounts:
-        """Return low-cardinality counts by operational state."""
+        """Return low-cardinality counts by operational state.
+
+        Returns:
+            Counts of queued, running and failed jobs.
+        """
         ...
 
 

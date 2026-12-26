@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 import structlog
 
 from methodos.jobs.models import EvolutionJob, EvolutionWorkerHealth, JobLeaseLostError
-from methodos.jobs.store import EvolutionJobLeaseStore, EvolutionJobStore
+from methodos.jobs.store import JobStore
 
 logger = structlog.get_logger(__name__)
 
@@ -43,7 +43,7 @@ class EvolutionJobWorker:
 
     def __init__(
         self,
-        store: EvolutionJobStore,
+        store: JobStore,
         executor: EvolutionJobExecutor,
         *,
         max_attempts: int = 3,
@@ -93,9 +93,9 @@ class EvolutionJobWorker:
             job: The claimed job.
 
         Returns:
-            `True` when the store supports leases and the job has a token.
+            `True` when the job was claimed with a lease token.
         """
-        return isinstance(self.store, EvolutionJobLeaseStore) and bool(job.lease_token)
+        return bool(job.lease_token)
 
     async def renew_lease(self, job: EvolutionJob) -> None:
         """Renew the lease of `job` until cancelled or ownership is lost.
@@ -180,8 +180,7 @@ class EvolutionJobWorker:
             JobLeaseLostError: If the worker lost the job lease mid-execution.
             asyncio.CancelledError: If the worker is cancelled mid-execution.
         """
-        if isinstance(self.store, EvolutionJobLeaseStore):
-            await self.store.recover_expired(max_attempts=self.max_attempts)
+        await self.store.recover_expired(max_attempts=self.max_attempts)
         job = await self.store.claim_next(lease_seconds=self.lease_seconds)
         if job is None:
             return False

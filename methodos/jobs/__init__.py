@@ -19,10 +19,8 @@ from methodos.jobs.models import (
 )
 from methodos.jobs.runner import StoreBackedEvolutionRunner
 from methodos.jobs.store import (
-    EvolutionJobLeaseStore,
-    EvolutionJobMetricsStore,
-    EvolutionJobStore,
     JobRequest,
+    JobStore,
     PostgresEvolutionJobStore,
     SQLiteEvolutionJobStore,
 )
@@ -33,9 +31,6 @@ __all__ = [
     "EvolutionJob",
     "EvolutionJobCounts",
     "EvolutionJobExecutor",
-    "EvolutionJobLeaseStore",
-    "EvolutionJobMetricsStore",
-    "EvolutionJobStore",
     "EvolutionJobWorker",
     "EvolutionWorkerHealth",
     "JobIdempotencyConflictError",
@@ -43,6 +38,7 @@ __all__ = [
     "JobNotFoundError",
     "JobQuotaExceededError",
     "JobRequest",
+    "JobStore",
     "PostgresEvolutionJobStore",
     "SQLiteEvolutionJobStore",
     "StoreBackedEvolutionRunner",

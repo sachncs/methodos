@@ -45,10 +45,10 @@ from methodos.domain.locality import ActionMatcher, NeighborhoodExtractor
 from methodos.domain.schema import ProceduralGraph
 from methodos.guidance import GuidanceGenerator
 from methodos.jobs import (
-    EvolutionJobMetricsStore,
     EvolutionJobWorker,
     JobIdempotencyConflictError,
     JobQuotaExceededError,
+    JobStore,
 )
 from methodos.llm import (
     LiteLLMClient,
@@ -955,7 +955,7 @@ def create_app(
     async def metrics() -> Response:
         """Expose process and client-library metrics for scraping."""
         job_store = getattr(evolution_runner, "store", None)
-        if isinstance(job_store, EvolutionJobMetricsStore):
+        if isinstance(job_store, JobStore):
             try:
                 counts = await job_store.counts()
                 EVOLUTION_JOBS.labels("queued").set(counts.queued)

@@ -17,6 +17,8 @@ from methodos.jobs import (
     JobNotFoundError,
     JobQuotaExceededError,
     JobRequest,
+    JobStore,
+    PostgresEvolutionJobStore,
     SQLiteEvolutionJobStore,
     StoreBackedEvolutionRunner,
 )
@@ -135,6 +137,10 @@ class TestJobRequest:
 
 class TestSQLiteEvolutionJobStore(JobStoreFixtures):
     """Persistence, idempotency, quotas and leases of the SQLite store."""
+
+    def test_stores_satisfy_job_store_protocol(self, store: SQLiteEvolutionJobStore) -> None:
+        assert isinstance(store, JobStore)
+        assert isinstance(PostgresEvolutionJobStore(dsn="postgresql://unused"), JobStore)
 
     async def test_create_and_update_survive_new_store_instance(
         self,

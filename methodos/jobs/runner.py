@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from methodos.jobs.models import EvolutionJob
-from methodos.jobs.store import EvolutionJobStore
+from methodos.jobs.store import JobStore
 
 if TYPE_CHECKING:
     from methodos.service import EvolutionJobStatus
@@ -22,7 +22,7 @@ class StoreBackedEvolutionRunner:
 
     def __init__(
         self,
-        store: EvolutionJobStore,
+        store: JobStore,
         *,
         max_active_jobs: int | None = None,
         max_active_jobs_per_graph: int | None = None,
