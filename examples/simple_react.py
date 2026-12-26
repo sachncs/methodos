@@ -42,54 +42,6 @@ class LocalAgent:
         return "search"
 
 
-async def main() -> None:
-    """Run the example end-to-end (requires `OPENAI_API_KEY`)."""
-    graph = ProceduralGraph(
-        id="example",
-        nodes={
-            "start": Node(id="start", description="begin task"),
-            "search": Node(id="search", description="search Wikipedia"),
-            "answer": Node(id="answer", description="final answer"),
-        },
-        edges=[
-            Edge(
-                src="start",
-                dst="search",
-                relation=Relation.LEADS_TO,
-                attribute=Attribute(
-                    condition="need information",
-                    guidance="call search with focused query",
-                    pitfalls="don't search with the full question",
-                ),
-            ),
-            Edge(
-                src="search",
-                dst="answer",
-                relation=Relation.LEADS_TO,
-                attribute=Attribute(
-                    condition="have enough info",
-                    guidance="synthesize a concise answer",
-                    pitfalls="don't repeat observations",
-                ),
-            ),
-        ],
-        terminal_ids={"answer"},
-    )
-
-    adapter = PGAdapter(
-        solver=LocalAgent(),
-        graph=graph,
-        llm=LiveDemoLLM(),
-    )
-    trajectory: list[tuple[str, str]] = []
-    for _ in range(3):
-        action = await adapter.step(
-            query="What is the capital of France?",
-            trajectory=trajectory,
-        )
-        trajectory.append((action, ""))
-
-
 class LiveDemoLLM:
     """Demonstration LLM using LiteLLMClient under the hood.
 
@@ -126,5 +78,60 @@ class LiveDemoLLM:
         )
 
 
+class SimpleReactExample:
+    """Steps a `PGAdapter` three times over a three-node graph with the live LLM."""
+
+    async def execute(self) -> None:
+        """Run the example end-to-end (requires `OPENAI_API_KEY`)."""
+        graph = ProceduralGraph(
+            id="example",
+            nodes={
+                "start": Node(id="start", description="begin task"),
+                "search": Node(id="search", description="search Wikipedia"),
+                "answer": Node(id="answer", description="final answer"),
+            },
+            edges=[
+                Edge(
+                    src="start",
+                    dst="search",
+                    relation=Relation.LEADS_TO,
+                    attribute=Attribute(
+                        condition="need information",
+                        guidance="call search with focused query",
+                        pitfalls="don't search with the full question",
+                    ),
+                ),
+                Edge(
+                    src="search",
+                    dst="answer",
+                    relation=Relation.LEADS_TO,
+                    attribute=Attribute(
+                        condition="have enough info",
+                        guidance="synthesize a concise answer",
+                        pitfalls="don't repeat observations",
+                    ),
+                ),
+            ],
+            terminal_ids={"answer"},
+        )
+
+        adapter = PGAdapter(
+            solver=LocalAgent(),
+            graph=graph,
+            llm=LiveDemoLLM(),
+        )
+        trajectory: list[tuple[str, str]] = []
+        for _ in range(3):
+            action = await adapter.step(
+                query="What is the capital of France?",
+                trajectory=trajectory,
+            )
+            trajectory.append((action, ""))
+
+    def run(self) -> None:
+        """Run the example."""
+        asyncio.run(self.execute())
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    SimpleReactExample().run()

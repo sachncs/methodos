@@ -14,7 +14,6 @@ Run with: `python examples/evolve_from_scratch.py`
 from __future__ import annotations
 
 import asyncio
-import logging
 
 from methodos.adapter import AgentState, Solver
 from methodos.domain.schema import (
@@ -26,6 +25,7 @@ from methodos.domain.schema import (
 )
 from methodos.evolution import EvolutionEngine
 from methodos.llm import LiteLLMClient
+from methodos.logs import LoggingConfigurator
 from methodos.storage import StorageSettings, Task
 
 
@@ -45,37 +45,43 @@ class LocalAgent:
         return "answer"
 
 
-async def main() -> None:
-    """Run the example end-to-end (requires `OPENAI_API_KEY`)."""
-    logging.basicConfig(level=logging.INFO)
+class EvolveFromScratchExample:
+    """Evolves a two-node graph on synthetic tasks with the live LLM."""
 
-    graph = ProceduralGraph(
-        id="scratch-evo",
-        nodes={
-            "start": Node(id="start", description="begin task"),
-            "answer": Node(id="answer", description="final answer"),
-        },
-        terminal_ids={"answer"},
-    )
+    async def execute(self) -> None:
+        """Run the example end-to-end (requires `OPENAI_API_KEY`)."""
+        graph = ProceduralGraph(
+            id="scratch-evo",
+            nodes={
+                "start": Node(id="start", description="begin task"),
+                "answer": Node(id="answer", description="final answer"),
+            },
+            terminal_ids={"answer"},
+        )
 
-    repo = StorageSettings.from_env().open()
-    await repo.save_graph(graph)
-    llm = LiteLLMClient(model="gpt-4o-mini")
+        repo = StorageSettings.from_env().open()
+        await repo.save_graph(graph)
+        llm = LiteLLMClient(model="gpt-4o-mini")
 
-    train = [Task(query=f"Synthetic train task #{i}") for i in range(3)]
-    val = [Task(query=f"Synthetic val task #{i}") for i in range(2)]
+        train = [Task(query=f"Synthetic train task #{i}") for i in range(3)]
+        val = [Task(query=f"Synthetic val task #{i}") for i in range(2)]
 
-    engine = EvolutionEngine(
-        llm=llm,
-        repo=repo,
-        train_tasks=train,
-        val_tasks=val,
-        solver=LocalAgent(),
-        k_rounds=3,
-    )
-    final_graph = await engine.run(graph)
-    print(f"final graph: {len(final_graph.nodes)} nodes, {len(final_graph.edges)} edges")
+        engine = EvolutionEngine(
+            llm=llm,
+            repo=repo,
+            train_tasks=train,
+            val_tasks=val,
+            solver=LocalAgent(),
+            k_rounds=3,
+        )
+        final_graph = await engine.run(graph)
+        print(f"final graph: {len(final_graph.nodes)} nodes, {len(final_graph.edges)} edges")
+
+    def run(self) -> None:
+        """Configure logging and run the example."""
+        LoggingConfigurator.from_env().configure()
+        asyncio.run(self.execute())
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    EvolveFromScratchExample().run()
