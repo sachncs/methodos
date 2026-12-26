@@ -24,12 +24,10 @@ from typing import Protocol, cast, runtime_checkable
 
 import structlog
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.encoders import jsonable_encoder
-from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.types import Message
@@ -49,6 +47,14 @@ from methodos.llm import (
     LLMClient,
 )
 from methodos.service.budgets import ScopedBudgetFactory
+from methodos.service.errors import ErrorResponder
+from methodos.service.metrics import (
+    AUTH_FAILURES,
+    EVOLUTION_JOBS,
+    EVOLUTION_WORKER,
+    HTTP_LATENCY,
+    HTTP_REQUESTS,
+)
 from methodos.service.security import ApiKeyAuthenticator, RequestValidator
 from methodos.service.settings import ServiceSettings, TokenBudgetSettings
 from methodos.storage import (
@@ -64,33 +70,6 @@ logger = logging.getLogger(__name__)
 structured_logger = structlog.get_logger("methodos.service")
 request_tracer = trace.get_tracer("methodos.service")
 repository_tracer = trace.get_tracer("methodos.repository")
-
-
-HTTP_REQUESTS = Counter(
-    "methodos_http_requests_total",
-    "Total HTTP requests handled by methodos.",
-    ["method", "status"],
-)
-HTTP_LATENCY = Histogram(
-    "methodos_http_request_duration_seconds",
-    "HTTP request duration in seconds.",
-    ["method"],
-)
-AUTH_FAILURES = Counter(
-    "methodos_auth_failures_total",
-    "Authentication and authorization failures by stable reason.",
-    ["reason"],
-)
-EVOLUTION_JOBS = Gauge(
-    "methodos_evolution_jobs",
-    "Evolution jobs by queue state.",
-    ["state"],
-)
-EVOLUTION_WORKER = Gauge(
-    "methodos_evolution_worker",
-    "Evolution worker liveness signals.",
-    ["state"],
-)
 
 
 # ----------------------------------------------------------------------------
@@ -326,70 +305,8 @@ def create_app(
 
     app = FastAPI(title="methodos", version=__version__, lifespan=lifespan)
 
-    def error_payload(request: Request, detail: object, code: str) -> dict[str, object]:
-        """Build the documented error envelope without leaking internals."""
-        safe_detail: str | list[dict[str, object]]
-        if isinstance(detail, str):
-            safe_detail = detail
-        elif isinstance(detail, list) and all(isinstance(item, dict) for item in detail):
-            encoded_detail = jsonable_encoder(detail)
-            safe_detail = (
-                encoded_detail
-                if isinstance(encoded_detail, list)
-                and all(isinstance(item, dict) for item in encoded_detail)
-                else "request failed"
-            )
-        else:
-            safe_detail = "request failed"
-        return {
-            "detail": safe_detail,
-            "code": code,
-            "request_id": getattr(request.state, "request_id", "unknown"),
-        }
-
-    @app.exception_handler(HTTPException)
-    async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-        """Return HTTP errors using the stable application envelope."""
-        code = {
-            401: "unauthorized",
-            403: "forbidden",
-            400: "invalid_request",
-            404: "not_found",
-            409: "conflict",
-            422: "invalid_request",
-            428: "precondition_required",
-            429: "rate_limited",
-            413: "request_too_large",
-            501: "not_implemented",
-            503: "unavailable",
-        }.get(exc.status_code, "request_failed")
-        if exc.status_code in {401, 403}:
-            AUTH_FAILURES.labels(code).inc()
-        headers = dict(exc.headers or {})
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=error_payload(request, exc.detail, code),
-            headers=headers,
-        )
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_exception_handler(
-        request: Request, exc: RequestValidationError
-    ) -> JSONResponse:
-        """Return Pydantic/FastAPI validation failures in the same envelope."""
-        return JSONResponse(
-            status_code=422,
-            content=error_payload(request, exc.errors(), "invalid_request"),
-        )
-
-    @app.exception_handler(Exception)
-    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        """Hide implementation details while preserving a correlated log."""
-        logger.exception("unhandled request failure", exc_info=exc)
-        return JSONResponse(
-            status_code=500,
-            content=error_payload(request, "internal server error", "internal_error"),
-        )
+    errors = ErrorResponder()
+    errors.install(app)
 
     def harden_response(response: Response, request_id: str) -> Response:
         """Attach correlation and browser-security headers to every response."""
@@ -435,7 +352,7 @@ def create_app(
             if declared_length < 0 or declared_length > max_body_bytes:
                 oversized_response: Response = JSONResponse(
                     status_code=413,
-                    content=error_payload(
+                    content=ErrorResponder.payload(
                         request, "request body is too large", "request_too_large"
                     ),
                 )
@@ -449,7 +366,7 @@ def create_app(
             except TimeoutError:
                 timeout_response: Response = JSONResponse(
                     status_code=408,
-                    content=error_payload(
+                    content=ErrorResponder.payload(
                         request,
                         "request body read timed out",
                         "request_timeout",
@@ -462,7 +379,7 @@ def create_app(
                 request._receive = original_receive
                 disconnected_response: Response = JSONResponse(
                     status_code=499,
-                    content=error_payload(
+                    content=ErrorResponder.payload(
                         request,
                         "client disconnected before the request was received",
                         "client_disconnected",
@@ -476,7 +393,7 @@ def create_app(
                 if len(body) + len(chunk) > max_body_bytes:
                     oversized_response = JSONResponse(
                         status_code=413,
-                        content=error_payload(
+                        content=ErrorResponder.payload(
                             request, "request body is too large", "request_too_large"
                         ),
                     )
@@ -525,7 +442,7 @@ def create_app(
             if not allowed:
                 limited_response: Response = JSONResponse(
                     status_code=429,
-                    content=error_payload(request, "rate limit exceeded", "rate_limited"),
+                    content=ErrorResponder.payload(request, "rate limit exceeded", "rate_limited"),
                     headers={"retry-after": str(retry_after)},
                 )
                 HTTP_REQUESTS.labels(request.method, "429").inc()
@@ -539,7 +456,7 @@ def create_app(
                 AUTH_FAILURES.labels(code).inc()
                 auth_response = JSONResponse(
                     status_code=exc.status_code,
-                    content=error_payload(request, exc.detail, code),
+                    content=ErrorResponder.payload(request, exc.detail, code),
                     headers={"www-authenticate": "ApiKey"} if exc.status_code == 401 else {},
                 )
                 HTTP_REQUESTS.labels(request.method, str(exc.status_code)).inc()
