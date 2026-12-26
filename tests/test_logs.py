@@ -10,7 +10,7 @@ from collections.abc import Iterator
 import pytest
 import structlog
 
-from methodos.logs import LoggingConfigurator
+from methodos.logs import LoggingConfigurator, StandardErrorHandler
 
 
 class TestLoggingConfigurator:
@@ -81,3 +81,18 @@ class TestLoggingConfigurator:
         monkeypatch.setenv(name, value)
         with pytest.raises(ValueError, match=message):
             LoggingConfigurator.from_env()
+
+
+class TestStandardErrorHandler:
+    def test_follows_swapped_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        first, second = io.StringIO(), io.StringIO()
+        handler = StandardErrorHandler()
+        record = logging.LogRecord("x", logging.INFO, __file__, 1, "hello", None, None)
+        monkeypatch.setattr("sys.stderr", first)
+        handler.emit(record)
+        monkeypatch.setattr("sys.stderr", second)
+        handler.emit(record)
+        assert first.getvalue() == "hello\n"
+        assert second.getvalue() == "hello\n"
+        handler.stream = io.StringIO()
+        assert handler.stream is second

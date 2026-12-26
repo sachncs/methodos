@@ -18,6 +18,23 @@ import structlog
 from structlog.typing import Processor
 
 
+class StandardErrorHandler(logging.StreamHandler):  # type: ignore[type-arg]
+    """Stream handler that always writes to the current `sys.stderr`.
+
+    Resolving the stream per record keeps logging working when `sys.stderr`
+    is swapped and later closed (test runners, CLI runners, daemons).
+    """
+
+    @property
+    def stream(self) -> TextIO:
+        """Return the interpreter's current standard error stream."""
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, value: TextIO) -> None:
+        """Ignore assignment; the stream is always resolved dynamically."""
+
+
 @dataclass(slots=True, kw_only=True)
 class LoggingConfigurator:
     """Configures structlog and the standard-library root logger together.
@@ -25,7 +42,7 @@ class LoggingConfigurator:
     Attributes:
         level: Minimum level for emitted records.
         json_output: Render one JSON object per line instead of console text.
-        stream: Destination stream; defaults to standard error.
+        stream: Destination stream; defaults to the current standard error.
     """
 
     level: int = logging.INFO
@@ -91,7 +108,9 @@ class LoggingConfigurator:
                 self.renderer(),
             ],
         )
-        handler = logging.StreamHandler(self.stream or sys.stderr)
+        handler: logging.Handler = (
+            logging.StreamHandler(self.stream) if self.stream else StandardErrorHandler()
+        )
         handler.setFormatter(formatter)
         root = logging.getLogger()
         root.handlers = [handler]
