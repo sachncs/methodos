@@ -1,0 +1,517 @@
+# serializer version: 1
+# name: TestGoldenStorage.test_budget_and_breaker_records
+  dict({
+    'indexes': dict({
+    }),
+    'tables': dict({
+      'circuit_breakers': dict({
+        'rows': list([
+          dict({
+            'failure_count': 2,
+            'key': 'provider',
+            'opened_at': '<time>',
+            'probe_until': None,
+          }),
+        ]),
+        'sql': 'CREATE TABLE circuit_breakers (key TEXT PRIMARY KEY, failure_count INTEGER NOT NULL, opened_at REAL, probe_until REAL)',
+      }),
+      'token_budgets': dict({
+        'rows': list([
+          dict({
+            'consumed_cost_usd': 0.0,
+            'consumed_tokens': 107,
+            'key': 'tenant-a',
+          }),
+        ]),
+        'sql': 'CREATE TABLE token_budgets (key TEXT PRIMARY KEY, consumed_tokens INTEGER NOT NULL, consumed_cost_usd REAL NOT NULL DEFAULT 0)',
+      }),
+    }),
+    'user_version': 0,
+  })
+# ---
+# name: TestGoldenStorage.test_filesystem_layout
+  dict({
+    'graphs/golden/evolution-events.jsonl': list([
+      dict({
+        'candidate_score': 0.75,
+        'created_at': '<time>',
+        'current_score': 0.5,
+        'edit_count': 2,
+        'outcome': 'accepted',
+        'round_index': 0,
+      }),
+    ]),
+    'graphs/golden/graph.json': dict({
+      'edges': list([
+        dict({
+          'attribute': dict({
+            'condition': 'facts needed',
+            'guidance': 'be narrow',
+            'pitfalls': 'be vague',
+          }),
+          'dst': 'search',
+          'relation': 'leads_to',
+          'src': 'start',
+        }),
+      ]),
+      'id': 'golden',
+      'metadata': dict({
+        'owner': 'golden',
+      }),
+      'nodes': dict({
+        'answer': dict({
+          'description': '',
+          'id': 'answer',
+        }),
+        'search': dict({
+          'description': 'look it up',
+          'id': 'search',
+        }),
+        'start': dict({
+          'description': '',
+          'id': 'start',
+        }),
+      }),
+      'revision': 1,
+      'schema_version': 1,
+      'terminal_ids': list([
+        'answer',
+      ]),
+    }),
+    'graphs/golden/snapshots/v1.json': dict({
+      'edges': list([
+        dict({
+          'attribute': dict({
+            'condition': 'facts needed',
+            'guidance': 'be narrow',
+            'pitfalls': 'be vague',
+          }),
+          'dst': 'search',
+          'relation': 'leads_to',
+          'src': 'start',
+        }),
+      ]),
+      'id': 'golden',
+      'metadata': dict({
+        'owner': 'golden',
+      }),
+      'nodes': dict({
+        'answer': dict({
+          'description': '',
+          'id': 'answer',
+        }),
+        'search': dict({
+          'description': 'look it up',
+          'id': 'search',
+        }),
+        'start': dict({
+          'description': '',
+          'id': 'start',
+        }),
+      }),
+      'revision': 0,
+      'schema_version': 1,
+      'terminal_ids': list([
+        'answer',
+      ]),
+    }),
+    'graphs/golden/trajectories/train.jsonl': list([
+      dict({
+        'score': 1.0,
+        'steps': list([
+          list([
+            'search',
+            'found',
+          ]),
+          list([
+            'answer',
+            'me',
+          ]),
+        ]),
+        'task_query': 'who?',
+      }),
+    ]),
+    'graphs/golden/trajectories/val.jsonl': list([
+      dict({
+        'score': 1.0,
+        'steps': list([
+          list([
+            'search',
+            'found',
+          ]),
+          list([
+            'answer',
+            'me',
+          ]),
+        ]),
+        'task_query': 'who?',
+      }),
+    ]),
+  })
+# ---
+# name: TestGoldenStorage.test_job_records
+  dict({
+    'indexes': dict({
+    }),
+    'tables': dict({
+      'evolution_jobs': dict({
+        'rows': list([
+          dict({
+            'attempt_count': 0,
+            'created_at': '<time>',
+            'detail': None,
+            'graph_id': 'other',
+            'idempotency_key': None,
+            'job_id': '<uuid>',
+            'k_rounds': 1,
+            'lease_expires_at': None,
+            'lease_token': None,
+            'request_fingerprint': '<hex>',
+            'status': 'queued',
+            'tenant_id': None,
+            'updated_at': '<time>',
+          }),
+          dict({
+            'attempt_count': 1,
+            'created_at': '<time>',
+            'detail': 'done',
+            'graph_id': 'golden',
+            'idempotency_key': 'acme:key-1',
+            'job_id': '<uuid>',
+            'k_rounds': 2,
+            'lease_expires_at': None,
+            'lease_token': None,
+            'request_fingerprint': '<hex>',
+            'status': 'succeeded',
+            'tenant_id': 'acme',
+            'updated_at': '<time>',
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE evolution_jobs (
+                              job_id TEXT PRIMARY KEY,
+                              graph_id TEXT NOT NULL,
+                              k_rounds INTEGER NOT NULL,
+                              status TEXT NOT NULL,
+                              detail TEXT,
+                              idempotency_key TEXT UNIQUE,
+                              request_fingerprint TEXT NOT NULL,
+                              created_at REAL NOT NULL,
+                              updated_at REAL NOT NULL,
+                              attempt_count INTEGER NOT NULL DEFAULT 0,
+                              lease_expires_at REAL,
+                              lease_token TEXT,
+                              tenant_id TEXT
+                          )
+        ''',
+      }),
+    }),
+    'user_version': 0,
+  })
+# ---
+# name: TestGoldenStorage.test_sqlite_records
+  dict({
+    'indexes': dict({
+      'idx_evolution_events_graph_round': '''
+        CREATE INDEX idx_evolution_events_graph_round
+            ON evolution_events(graph_id, round_index, created_at)
+      ''',
+      'idx_rejection_graph_ts': '''
+        CREATE INDEX idx_rejection_graph_ts
+            ON rejection_memory(graph_id, ts)
+      ''',
+      'idx_trajectories_graph_split': '''
+        CREATE INDEX idx_trajectories_graph_split
+            ON trajectories(graph_id, split, ts)
+      ''',
+    }),
+    'tables': dict({
+      'evolution_events': dict({
+        'rows': list([
+          dict({
+            'candidate_score': 0.75,
+            'created_at': '<time>',
+            'current_score': 0.5,
+            'edit_count': 2,
+            'graph_id': 'golden',
+            'id': 1,
+            'outcome': 'accepted',
+            'round_index': 0,
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE evolution_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              graph_id TEXT NOT NULL,
+              round_index INTEGER NOT NULL,
+              outcome TEXT NOT NULL,
+              current_score REAL NOT NULL,
+              candidate_score REAL,
+              edit_count INTEGER NOT NULL,
+              created_at REAL NOT NULL,
+              FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+          )
+        ''',
+      }),
+      'graphs': dict({
+        'rows': list([
+          dict({
+            'body': dict({
+              'edges': list([
+                dict({
+                  'attribute': dict({
+                    'condition': 'facts needed',
+                    'guidance': 'be narrow',
+                    'pitfalls': 'be vague',
+                  }),
+                  'dst': 'search',
+                  'relation': 'leads_to',
+                  'src': 'start',
+                }),
+              ]),
+              'id': 'golden',
+              'metadata': dict({
+                'owner': 'golden',
+              }),
+              'nodes': dict({
+                'answer': dict({
+                  'description': '',
+                  'id': 'answer',
+                }),
+                'search': dict({
+                  'description': 'look it up',
+                  'id': 'search',
+                }),
+                'start': dict({
+                  'description': '',
+                  'id': 'start',
+                }),
+              }),
+              'revision': 1,
+              'schema_version': 1,
+              'terminal_ids': list([
+                'answer',
+              ]),
+            }),
+            'id': 'golden',
+            'schema_version': 1,
+            'updated_at': '<time>',
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE graphs (
+              id TEXT PRIMARY KEY,
+              schema_version INTEGER NOT NULL,
+              body TEXT NOT NULL,
+              updated_at REAL NOT NULL
+          )
+        ''',
+      }),
+      'rate_limits': dict({
+        'rows': list([
+          dict({
+            'key': 'tenant:key',
+            'request_count': 1,
+            'window_started': '<time>',
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE rate_limits (
+              key TEXT PRIMARY KEY,
+              window_started REAL NOT NULL,
+              request_count INTEGER NOT NULL
+          )
+        ''',
+      }),
+      'rejection_memory': dict({
+        'rows': list([
+        ]),
+        'sql': '''
+          CREATE TABLE rejection_memory (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              graph_id TEXT NOT NULL,
+              body TEXT NOT NULL,
+              val_score REAL NOT NULL,
+              ts REAL NOT NULL,
+              FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+          )
+        ''',
+      }),
+      'schema_meta': dict({
+        'rows': list([
+          dict({
+            'version': 1,
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE schema_meta (
+              version INTEGER PRIMARY KEY
+          )
+        ''',
+      }),
+      'snapshots': dict({
+        'rows': list([
+          dict({
+            'body': dict({
+              'edges': list([
+                dict({
+                  'attribute': dict({
+                    'condition': 'facts needed',
+                    'guidance': 'be narrow',
+                    'pitfalls': 'be vague',
+                  }),
+                  'dst': 'search',
+                  'relation': 'leads_to',
+                  'src': 'start',
+                }),
+              ]),
+              'id': 'golden',
+              'metadata': dict({
+                'owner': 'golden',
+              }),
+              'nodes': dict({
+                'answer': dict({
+                  'description': '',
+                  'id': 'answer',
+                }),
+                'search': dict({
+                  'description': 'look it up',
+                  'id': 'search',
+                }),
+                'start': dict({
+                  'description': '',
+                  'id': 'start',
+                }),
+              }),
+              'revision': 0,
+              'schema_version': 1,
+              'terminal_ids': list([
+                'answer',
+              ]),
+            }),
+            'graph_id': 'golden',
+            'tag': 'v1',
+            'ts': '<time>',
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE snapshots (
+              graph_id TEXT NOT NULL,
+              tag TEXT NOT NULL,
+              body TEXT NOT NULL,
+              ts REAL NOT NULL,
+              PRIMARY KEY (graph_id, tag),
+              FOREIGN KEY (graph_id) REFERENCES graphs(id)
+          )
+        ''',
+      }),
+      'sqlite_sequence': dict({
+        'rows': list([
+          dict({
+            'name': 'evolution_events',
+            'seq': 1,
+          }),
+          dict({
+            'name': 'trajectories',
+            'seq': 2,
+          }),
+        ]),
+        'sql': 'CREATE TABLE sqlite_sequence(name,seq)',
+      }),
+      'trajectories': dict({
+        'rows': list([
+          dict({
+            'body': dict({
+              'score': 1.0,
+              'steps': list([
+                list([
+                  'search',
+                  'found',
+                ]),
+                list([
+                  'answer',
+                  'me',
+                ]),
+              ]),
+              'task_query': 'who?',
+            }),
+            'graph_id': 'golden',
+            'id': 1,
+            'score': 1.0,
+            'split': 'train',
+            'ts': '<time>',
+          }),
+          dict({
+            'body': dict({
+              'score': 1.0,
+              'steps': list([
+                list([
+                  'search',
+                  'found',
+                ]),
+                list([
+                  'answer',
+                  'me',
+                ]),
+              ]),
+              'task_query': 'who?',
+            }),
+            'graph_id': 'golden',
+            'id': 2,
+            'score': 1.0,
+            'split': 'val',
+            'ts': '<time>',
+          }),
+        ]),
+        'sql': '''
+          CREATE TABLE trajectories (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              graph_id TEXT NOT NULL,
+              split TEXT NOT NULL,
+              score REAL NOT NULL,
+              body TEXT NOT NULL,
+              ts REAL NOT NULL,
+              FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+          )
+        ''',
+      }),
+    }),
+    'user_version': 0,
+  })
+# ---
+# name: TestGoldenStorage.test_trajectory_round_trip[train]
+  list([
+    dict({
+      'query': 'who?',
+      'score': 1.0,
+      'steps': list([
+        tuple(
+          'search',
+          'found',
+        ),
+        tuple(
+          'answer',
+          'me',
+        ),
+      ]),
+    }),
+  ])
+# ---
+# name: TestGoldenStorage.test_trajectory_round_trip[val]
+  list([
+    dict({
+      'query': 'who?',
+      'score': 1.0,
+      'steps': list([
+        tuple(
+          'search',
+          'found',
+        ),
+        tuple(
+          'answer',
+          'me',
+        ),
+      ]),
+    }),
+  ])
+# ---
