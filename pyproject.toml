@@ -155,7 +155,7 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["F401", "B011", "D101", "D102", "D103", "D107", "D401", "D413"]
 "examples/**/*.py" = ["F401"]
-"methodos/service.py" = ["B008"]  # FastAPI Depends() pattern
+"methodos/service/*.py" = ["B008"]  # FastAPI Depends() pattern
 
 [tool.ruff.format]
 quote-style = "double"
