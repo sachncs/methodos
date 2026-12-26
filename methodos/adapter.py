@@ -7,7 +7,9 @@ of the adapter; evolution produces a new graph and a new adapter.
 `AgentState` is a frozen slotted dataclass and the only surface a solver
 sees. `Solver` is a runtime-checkable `Protocol`: any object with
 `async def step(state)` is accepted. `GuidanceCache` is an LRU keyed by
-`(graph.id, last_action, last_obs)` whose hit and miss counters are public.
+`GuidanceKey`, which holds every input of the guidance prompt: the graph id,
+the query, the last action (which selects the subgraph) and the trajectory
+window. Its hit and miss counters are public.
 """
 
 from __future__ import annotations
@@ -59,11 +61,28 @@ class Solver(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GuidanceKey:
+    """Cache key covering every input of one guidance prompt.
+
+    Attributes:
+        graph_id: Id of the graph the guidance describes.
+        query: The user's original query.
+        last_action: Most recent action, which selects the subgraph.
+        window: The trajectory steps shown in the prompt, oldest first.
+    """
+
+    graph_id: str
+    query: str
+    last_action: str
+    window: tuple[tuple[str, str], ...]
+
+
 class GuidanceCache:
     """LRU cache for generated guidance.
 
-    Keyed by `(graph_id, last_action, last_obs)`; the least recently used
-    entry is evicted on overflow.
+    Keyed by `GuidanceKey`; the least recently used entry is evicted on
+    overflow.
 
     Attributes:
         max_size: Capacity.
@@ -84,15 +103,15 @@ class GuidanceCache:
         if max_size <= 0:
             raise ValueError(f"max_size must be positive, got {max_size}")
         self.max_size = max_size
-        self.store: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+        self.store: OrderedDict[GuidanceKey, str] = OrderedDict()
         self.hits = 0
         self.misses = 0
 
-    def get(self, key: tuple[str, str, str]) -> str | None:
+    def get(self, key: GuidanceKey) -> str | None:
         """Return cached guidance or `None`; a hit becomes most recently used.
 
         Args:
-            key: `(graph_id, last_action, last_obs)`.
+            key: Inputs of the guidance prompt.
 
         Returns:
             The cached guidance, or `None` on a miss.
@@ -104,11 +123,11 @@ class GuidanceCache:
         self.hits += 1
         return self.store[key]
 
-    def put(self, key: tuple[str, str, str], value: str) -> None:
+    def put(self, key: GuidanceKey, value: str) -> None:
         """Insert or replace an entry, evicting the least recently used on overflow.
 
         Args:
-            key: `(graph_id, last_action, last_obs)`.
+            key: Inputs of the guidance prompt.
             value: Guidance text.
         """
         self.store[key] = value
@@ -180,9 +199,24 @@ class PGAdapter:
         self.extractor = NeighborhoodExtractor(hops=guidance_hops)
         self.generator = GuidanceGenerator(llm=llm, window=trajectory_window)
 
-    def cache_key(self, last_action: str, last_obs: str) -> tuple[str, str, str]:
-        """Return the cache key for a `(last_action, last_obs)` pair."""
-        return (self.graph.id, last_action, last_obs)
+    def cache_key(self, query: str, trajectory: list[tuple[str, str]]) -> GuidanceKey:
+        """Return the cache key of the guidance prompt for this step.
+
+        Args:
+            query: The user's original query.
+            trajectory: Action/observation pairs so far.
+
+        Returns:
+            The key over the graph id, query, last action and the last
+            `trajectory_window` steps.
+        """
+        window = tuple(trajectory[-self.trajectory_window :]) if self.trajectory_window else ()
+        return GuidanceKey(
+            graph_id=self.graph.id,
+            query=query,
+            last_action=self.last_action(trajectory),
+            window=window,
+        )
 
     def locate(self, last_action: str) -> ProceduralGraph:
         """Return the neighbourhood of the node matching `last_action`.
@@ -201,7 +235,8 @@ class PGAdapter:
     async def step(self, *, query: str, trajectory: list[tuple[str, str]]) -> str:
         """Run one agent step: guidance, then the solver (paper Eq. 2).
 
-        The guidance is cached on `(graph_id, last_action, last_obs)`.
+        The guidance is cached on `GuidanceKey`, so a different query or
+        trajectory window never reuses another prompt's guidance.
 
         Args:
             query: The user's original query.
@@ -210,12 +245,11 @@ class PGAdapter:
         Returns:
             The solver's next action.
         """
-        last_action, last_obs = self.tail_key(trajectory)
-        key = self.cache_key(last_action, last_obs)
+        key = self.cache_key(query, trajectory)
         guidance = self.cache.get(key)
         if guidance is None:
             guidance = await self.generator.generate(
-                graph=self.locate(last_action), query=query, trajectory=trajectory
+                graph=self.locate(key.last_action), query=query, trajectory=trajectory
             )
             self.cache.put(key, guidance)
         state = AgentState(
@@ -227,17 +261,17 @@ class PGAdapter:
         logger.debug(
             "adapter_step_completed",
             graph_id=self.graph.id,
-            last_action=last_action,
+            last_action=key.last_action,
             action=action,
         )
         return action
 
     @staticmethod
-    def tail_key(trajectory: list[tuple[str, str]]) -> tuple[str, str]:
-        """Return the last `(action, observation)` pair; `("Start", "")` when empty."""
+    def last_action(trajectory: list[tuple[str, str]]) -> str:
+        """Return the most recent action; `Start` before the first step."""
         if not trajectory:
-            return ("Start", "")
-        return trajectory[-1]
+            return "Start"
+        return trajectory[-1][0]
 
 
-__all__ = ["AgentState", "GuidanceCache", "PGAdapter", "Solver"]
+__all__ = ["AgentState", "GuidanceCache", "GuidanceKey", "PGAdapter", "Solver"]

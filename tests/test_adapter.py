@@ -9,6 +9,7 @@ import pytest
 from methodos.adapter import (
     AgentState,
     GuidanceCache,
+    GuidanceKey,
     PGAdapter,
     Solver,
 )
@@ -84,47 +85,51 @@ class TestSolverProtocol:
 class TestGuidanceCache:
     """`GuidanceCache` LRU semantics."""
 
+    @staticmethod
+    def key(observation: str) -> GuidanceKey:
+        return GuidanceKey(graph_id="g", query="q", last_action="a", window=(("a", observation),))
+
     def test_empty_cache(self) -> None:
         cache = GuidanceCache()
         assert len(cache) == 0
-        assert cache.get(("g", "a", "o")) is None
+        assert cache.get(self.key("o")) is None
         assert cache.hits == 0
         assert cache.misses == 1
 
     def test_put_then_get(self) -> None:
         cache = GuidanceCache()
-        cache.put(("g", "a", "o"), "guidance")
-        assert cache.get(("g", "a", "o")) == "guidance"
+        cache.put(self.key("o"), "guidance")
+        assert cache.get(self.key("o")) == "guidance"
         assert cache.hits == 1
         assert cache.misses == 0
 
     def test_lru_eviction(self) -> None:
         cache = GuidanceCache(max_size=2)
-        cache.put(("g", "a", "1"), "v1")
-        cache.put(("g", "a", "2"), "v2")
+        cache.put(self.key("1"), "v1")
+        cache.put(self.key("2"), "v2")
         # Access the first entry to make it most-recently used
-        assert cache.get(("g", "a", "1")) == "v1"
+        assert cache.get(self.key("1")) == "v1"
         # Add a third entry; the second should be evicted
-        cache.put(("g", "a", "3"), "v3")
-        assert cache.get(("g", "a", "2")) is None  # evicted
-        assert cache.get(("g", "a", "1")) == "v1"
-        assert cache.get(("g", "a", "3")) == "v3"
+        cache.put(self.key("3"), "v3")
+        assert cache.get(self.key("2")) is None  # evicted
+        assert cache.get(self.key("1")) == "v1"
+        assert cache.get(self.key("3")) == "v3"
         assert len(cache) == 2
 
     def test_overwrite_existing_key(self) -> None:
         cache = GuidanceCache()
-        cache.put(("g", "a", "o"), "v1")
-        cache.put(("g", "a", "o"), "v2")
-        assert cache.get(("g", "a", "o")) == "v2"
+        cache.put(self.key("o"), "v1")
+        cache.put(self.key("o"), "v2")
+        assert cache.get(self.key("o")) == "v2"
         assert len(cache) == 1
 
     def test_clear(self) -> None:
         cache = GuidanceCache()
-        cache.put(("g", "a", "o"), "v1")
-        cache.put(("g", "a", "p"), "v2")
+        cache.put(self.key("o"), "v1")
+        cache.put(self.key("p"), "v2")
         cache.clear()
         assert len(cache) == 0
-        assert cache.get(("g", "a", "o")) is None
+        assert cache.get(self.key("o")) is None
 
     def test_rejects_non_positive_max_size(self) -> None:
         with pytest.raises(ValueError, match="max_size must be positive"):
@@ -311,6 +316,60 @@ class TestPGAdapterStep:
     async def test_rejects_non_keyword_agent_state(self) -> None:
         with pytest.raises(TypeError):
             AgentState("q", (), "")  # type: ignore[call-arg]
+
+
+class TestPGAdapterCacheKey:
+    """The guidance cache key covers every input of the guidance prompt."""
+
+    @staticmethod
+    def adapter(window: int = 3) -> PGAdapter:
+        return PGAdapter(
+            solver=StaticSolver(),
+            graph=SampleGraphs.three_node(),
+            llm=ScriptedLLM(),
+            trajectory_window=window,
+        )
+
+    def test_empty_trajectory_keys_on_start(self) -> None:
+        key = self.adapter().cache_key("q", [])
+        assert key == GuidanceKey(graph_id="test", query="q", last_action="Start", window=())
+
+    def test_key_holds_the_trajectory_window(self) -> None:
+        trajectory = [("a", "1"), ("b", "2"), ("c", "3")]
+        key = self.adapter(window=2).cache_key("q", trajectory)
+        assert key.window == (("b", "2"), ("c", "3"))
+        assert key.last_action == "c"
+
+    def test_zero_window_keeps_last_action(self) -> None:
+        key = self.adapter(window=0).cache_key("q", [("a", "1")])
+        assert key.window == ()
+        assert key.last_action == "a"
+
+    async def test_cache_miss_on_different_query(self) -> None:
+        llm = ScriptedLLM(responses=["g1", "g2"])
+        adapter = PGAdapter(solver=StaticSolver(), graph=SampleGraphs.three_node(), llm=llm)
+        await adapter.step(query="first", trajectory=[("start", "")])
+        await adapter.step(query="second", trajectory=[("start", "")])
+        assert len(llm.calls) == 2
+
+    async def test_cache_miss_on_different_earlier_step(self) -> None:
+        llm = ScriptedLLM(responses=["g1", "g2"])
+        adapter = PGAdapter(solver=StaticSolver(), graph=SampleGraphs.three_node(), llm=llm)
+        await adapter.step(query="q", trajectory=[("search", "x"), ("start", "")])
+        await adapter.step(query="q", trajectory=[("search", "y"), ("start", "")])
+        assert len(llm.calls) == 2
+
+    async def test_steps_outside_the_window_share_guidance(self) -> None:
+        llm = ScriptedLLM(responses=["g1", "g2"])
+        adapter = PGAdapter(
+            solver=StaticSolver(),
+            graph=SampleGraphs.three_node(),
+            llm=llm,
+            trajectory_window=1,
+        )
+        await adapter.step(query="q", trajectory=[("search", "x"), ("start", "")])
+        await adapter.step(query="q", trajectory=[("search", "y"), ("start", "")])
+        assert len(llm.calls) == 1
 
 
 class TestPGAdapterLocate:
