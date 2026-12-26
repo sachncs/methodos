@@ -33,10 +33,10 @@ from methodos.llm import LLMClient
 from methodos.storage import SQLiteRepository, Task, Trajectory
 from tests.conftest import (
     InMemoryRepository,
+    SampleGraphs,
     ScriptedLLM,
     SequenceSolver,
     StaticSolver,
-    make_sample_graph,
 )
 
 
@@ -185,14 +185,14 @@ class TestRolloutRunner:
     async def test_uses_injected_action_executor(self) -> None:
         executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
         runner = self.runner(StaticSolver(action="search"), executor, max_steps=2)
-        result = await runner.run(make_sample_graph(), Task(query="q"))
+        result = await runner.run(SampleGraphs.three_node(), Task(query="q"))
         assert result.success
         assert executor.actions == ["search"]
 
     async def test_cancellation_propagates_through_action_executor(self) -> None:
         executor = HangingActionExecutor()
         runner = self.runner(StaticSolver(action="search"), executor, max_steps=50)
-        rollout = asyncio.create_task(runner.run(make_sample_graph(), Task(query="q")))
+        rollout = asyncio.create_task(runner.run(SampleGraphs.three_node(), Task(query="q")))
         await executor.started.wait()
         rollout.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -200,7 +200,7 @@ class TestRolloutRunner:
 
     async def test_max_steps_zero_does_nothing(self) -> None:
         runner = self.runner(StaticSolver(action="FINISH"), NullActionExecutor(), max_steps=0)
-        result = await runner.run(make_sample_graph(), Task(query="q"))
+        result = await runner.run(SampleGraphs.three_node(), Task(query="q"))
         assert result.success is False
         assert result.trajectory.score == 0.0
         assert result.trajectory.steps == ()
@@ -208,7 +208,7 @@ class TestRolloutRunner:
     async def test_doom_loop_aborts(self) -> None:
         solver = SequenceSolver(actions=["search", "search", "FINISH"])
         result = await self.runner(solver, NullActionExecutor()).run(
-            make_sample_graph(), Task(query="q")
+            SampleGraphs.three_node(), Task(query="q")
         )
         assert result.success is False
         assert result.trajectory.steps == (("search", ""),)
@@ -216,14 +216,14 @@ class TestRolloutRunner:
     async def test_runs_until_max_steps_without_signal(self) -> None:
         solver = SequenceSolver(actions=["a", "b", "c"])
         result = await self.runner(solver, NullActionExecutor(), max_steps=3).run(
-            make_sample_graph(), Task(query="q")
+            SampleGraphs.three_node(), Task(query="q")
         )
         assert [action for action, _ in result.trajectory.steps] == ["a", "b", "c"]
 
     async def test_terminate_success_marker(self) -> None:
         executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
         result = await self.runner(StaticSolver(action="search"), executor).run(
-            make_sample_graph(), Task(query="q")
+            SampleGraphs.three_node(), Task(query="q")
         )
         assert result.success is True
         assert result.trajectory.score == 1.0
@@ -231,7 +231,7 @@ class TestRolloutRunner:
     async def test_terminate_failure_marker(self) -> None:
         executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_FAILURE})
         result = await self.runner(StaticSolver(action="search"), executor).run(
-            make_sample_graph(), Task(query="q")
+            SampleGraphs.three_node(), Task(query="q")
         )
         assert result.success is False
         assert result.trajectory.score == 0.0
@@ -240,7 +240,7 @@ class TestRolloutRunner:
     async def test_run_all_keeps_task_order(self) -> None:
         executor = RecordingActionExecutor({"search": RolloutRunner.TERMINATE_SUCCESS})
         batch = await self.runner(StaticSolver(action="search"), executor).run_all(
-            make_sample_graph(), [Task(query="first"), Task(query="second")]
+            SampleGraphs.three_node(), [Task(query="first"), Task(query="second")]
         )
         assert [trace.task.query for trace in batch.trajectories] == ["first", "second"]
         assert batch.mean_score == 1.0
@@ -339,20 +339,24 @@ class TestRefiner:
 
     async def test_parses_valid_json(self) -> None:
         llm = ScriptedLLM(responses=[EditPayloads.verify_step()])
-        edits = await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        edits = await Refiner(llm=llm).propose(
+            graph=SampleGraphs.three_node(), traces=[], rejected=[]
+        )
         assert [edit.kind for edit in edits] == ["add_node", "add_edge"]
         assert isinstance(edits[0], EditAddNode)
         assert edits[0].node.id == "verify"
 
     async def test_invalid_reply_returns_empty(self) -> None:
         llm = ScriptedLLM(responses=["not json at all"])
-        edits = await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        edits = await Refiner(llm=llm).propose(
+            graph=SampleGraphs.three_node(), traces=[], rejected=[]
+        )
         assert edits == []
 
     async def test_prompt_includes_graph_and_traces(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
         trace = Trajectory(task=Task(query="Q"), steps=(("a", "b"),), score=1.0)
-        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[trace], rejected=[])
+        await Refiner(llm=llm).propose(graph=SampleGraphs.three_node(), traces=[trace], rejected=[])
         user_prompt = llm.calls[0]["user"]
         assert "# Task: Q" in user_prompt
         assert "A: a" in user_prompt
@@ -362,7 +366,9 @@ class TestRefiner:
     async def test_prompt_includes_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
         rejected = [(EditAddNode(node=Node(id="rej")), 0.3)]
-        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=rejected)
+        await Refiner(llm=llm).propose(
+            graph=SampleGraphs.three_node(), traces=[], rejected=rejected
+        )
         user_prompt = llm.calls[0]["user"]
         assert "REJECTED" in user_prompt
         assert "rej" in user_prompt
@@ -370,12 +376,12 @@ class TestRefiner:
 
     async def test_prompt_marks_empty_rejection_history(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        await Refiner(llm=llm).propose(graph=SampleGraphs.three_node(), traces=[], rejected=[])
         assert "(no rejected edits yet)" in llm.calls[0]["user"]
 
     async def test_system_prompt_and_temperature(self) -> None:
         llm = ScriptedLLM(responses=["[]"])
-        await Refiner(llm=llm).propose(graph=make_sample_graph(), traces=[], rejected=[])
+        await Refiner(llm=llm).propose(graph=SampleGraphs.three_node(), traces=[], rejected=[])
         assert llm.calls[0]["system"] == Refiner.SYSTEM_PROMPT
         assert llm.calls[0]["temperature"] == 0.0
 
@@ -392,7 +398,7 @@ class TestStructuralCheck:
         return Attribute(condition="c", guidance="g", pitfalls="p")
 
     def test_returns_new_graph_on_success(self, attribute: Attribute) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         candidate = StructuralCheck().candidate(
             graph,
             [
@@ -410,7 +416,7 @@ class TestStructuralCheck:
 
     def test_returns_none_on_malformed_edit(self) -> None:
         candidate = StructuralCheck().candidate(
-            make_sample_graph(), [EditAddNode(node=Node(id="search"))]
+            SampleGraphs.three_node(), [EditAddNode(node=Node(id="search"))]
         )
         assert candidate is None
 
@@ -418,12 +424,14 @@ class TestStructuralCheck:
         cycle_edit = EditAddEdge(
             edge=Edge(src="answer", dst="start", relation=Relation.LEADS_TO, attribute=attribute)
         )
-        candidate = StructuralCheck(allow_cycles=False).candidate(make_sample_graph(), [cycle_edit])
+        candidate = StructuralCheck(allow_cycles=False).candidate(
+            SampleGraphs.three_node(), [cycle_edit]
+        )
         assert candidate is None
 
     def test_returns_none_on_unreachable_node(self) -> None:
         candidate = StructuralCheck().candidate(
-            make_sample_graph(), [EditAddNode(node=Node(id="x"))]
+            SampleGraphs.three_node(), [EditAddNode(node=Node(id="x"))]
         )
         assert candidate is None
 
@@ -567,7 +575,7 @@ class TestEvolutionEngineRun:
 
     @staticmethod
     async def seeded(repo: InMemoryRepository) -> ProceduralGraph:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         await repo.save_graph(graph)
         return graph
 
@@ -615,7 +623,7 @@ class TestEvolutionEngineRun:
 
     async def test_persists_versioned_graph_with_compare_and_swap(self, tmp_path: Path) -> None:
         repo = SQLiteRepository(db_path=tmp_path / "evolution.db")
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         await repo.save_graph(graph)
         result = await self.engine(RefinerScriptLLM("[]"), repo).run(graph)
         assert result.revision == 1

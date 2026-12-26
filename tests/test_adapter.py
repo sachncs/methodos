@@ -13,10 +13,10 @@ from methodos.adapter import (
     Solver,
 )
 from tests.conftest import (
+    SampleGraphs,
     ScriptedLLM,
     SequenceSolver,
     StaticSolver,
-    make_sample_graph,
 )
 
 
@@ -137,7 +137,7 @@ class TestPGAdapterConstruction:
     """`PGAdapter` argument validation."""
 
     def test_default_arguments(self) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         adapter = PGAdapter(
             solver=StaticSolver(),
             graph=graph,
@@ -147,7 +147,7 @@ class TestPGAdapterConstruction:
         assert isinstance(adapter.cache, GuidanceCache)
 
     def test_accepts_custom_cache(self) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         cache = GuidanceCache(max_size=2)
         adapter = PGAdapter(
             solver=StaticSolver(),
@@ -161,7 +161,7 @@ class TestPGAdapterConstruction:
         with pytest.raises(ValueError, match="guidance_hops must be non-negative"):
             PGAdapter(
                 solver=StaticSolver(),
-                graph=make_sample_graph(),
+                graph=SampleGraphs.three_node(),
                 llm=ScriptedLLM(),
                 guidance_hops=-1,
             )
@@ -170,7 +170,7 @@ class TestPGAdapterConstruction:
         with pytest.raises(ValueError, match="trajectory_window must be non-negative"):
             PGAdapter(
                 solver=StaticSolver(),
-                graph=make_sample_graph(),
+                graph=SampleGraphs.three_node(),
                 llm=ScriptedLLM(),
                 trajectory_window=-1,
             )
@@ -181,7 +181,7 @@ class TestPGAdapterStep:
 
     async def test_calls_solver_with_agent_state(self) -> None:
         solver = StaticSolver(action="answer")
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         adapter = PGAdapter(
             solver=solver,
             graph=graph,
@@ -203,7 +203,7 @@ class TestPGAdapterStep:
         solver = StaticSolver()
         adapter = PGAdapter(
             solver=solver,
-            graph=make_sample_graph(),
+            graph=SampleGraphs.three_node(),
             llm=ScriptedLLM(responses=["GUIDANCE-BODY"]),
         )
         await adapter.step(query="q", trajectory=[])
@@ -213,7 +213,7 @@ class TestPGAdapterStep:
 
     async def test_empty_trajectory_uses_start_key(self) -> None:
         """Empty trajectory → locate via 'Start' node, generate guidance."""
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         solver = StaticSolver(action="search")
         llm = ScriptedLLM(responses=["g"])
         adapter = PGAdapter(solver=solver, graph=graph, llm=llm)
@@ -222,7 +222,7 @@ class TestPGAdapterStep:
 
     async def test_unknown_last_action_uses_full_graph(self) -> None:
         """If the last action isn't in the graph, fall back to the full graph."""
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         solver = StaticSolver()
         llm = ScriptedLLM(responses=["g"])
         adapter = PGAdapter(solver=solver, graph=graph, llm=llm)
@@ -234,7 +234,7 @@ class TestPGAdapterStep:
         assert len(llm.calls) == 1
 
     async def test_cache_hit_on_repeated_call(self) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         solver = StaticSolver()
         llm = ScriptedLLM(responses=["CACHED-GUIDANCE"])
         adapter = PGAdapter(solver=solver, graph=graph, llm=llm)
@@ -250,7 +250,7 @@ class TestPGAdapterStep:
         assert adapter.cache.misses == 1
 
     async def test_cache_miss_on_different_observation(self) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         solver = StaticSolver()
         llm = ScriptedLLM(responses=["g1", "g2"])
         adapter = PGAdapter(solver=solver, graph=graph, llm=llm)
@@ -261,8 +261,8 @@ class TestPGAdapterStep:
 
     async def test_cache_key_includes_graph_id(self) -> None:
         """Two distinct graph instances with the same id share the cache."""
-        graph_a = make_sample_graph()
-        graph_b = make_sample_graph()
+        graph_a = SampleGraphs.three_node()
+        graph_b = SampleGraphs.three_node()
         assert graph_a is not graph_b  # different objects
         shared_cache = GuidanceCache()
         solver = StaticSolver()
@@ -290,7 +290,7 @@ class TestPGAdapterStep:
         solver = StaticSolver()
         adapter = PGAdapter(
             solver=solver,
-            graph=make_sample_graph(),
+            graph=SampleGraphs.three_node(),
             llm=ScriptedLLM(),
         )
         trajectory = [("a", "1"), ("b", "2"), ("c", "3")]
@@ -302,7 +302,7 @@ class TestPGAdapterStep:
     async def test_solver_propagates_exceptions(self) -> None:
         adapter = PGAdapter(
             solver=BoomSolver(),
-            graph=make_sample_graph(),
+            graph=SampleGraphs.three_node(),
             llm=ScriptedLLM(),
         )
         with pytest.raises(ValueError, match="kaboom"):
@@ -317,24 +317,29 @@ class TestPGAdapterLocate:
     """`PGAdapter.locate` matches the last action and extracts its neighbourhood."""
 
     def test_matched_action_uses_h_hop_neighborhood(self) -> None:
-        adapter = PGAdapter(solver=StaticSolver(), graph=make_sample_graph(), llm=ScriptedLLM())
+        adapter = PGAdapter(
+            solver=StaticSolver(), graph=SampleGraphs.three_node(), llm=ScriptedLLM()
+        )
         assert set(adapter.locate("search").nodes) == {"search", "answer"}
 
     def test_hops_limit_the_neighborhood(self) -> None:
         adapter = PGAdapter(
-            solver=StaticSolver(), graph=make_sample_graph(), llm=ScriptedLLM(), guidance_hops=0
+            solver=StaticSolver(),
+            graph=SampleGraphs.three_node(),
+            llm=ScriptedLLM(),
+            guidance_hops=0,
         )
         assert set(adapter.locate("start").nodes) == {"start"}
 
     def test_unmatched_action_returns_full_graph(self) -> None:
-        graph = make_sample_graph()
+        graph = SampleGraphs.three_node()
         adapter = PGAdapter(solver=StaticSolver(), graph=graph, llm=ScriptedLLM())
         assert adapter.locate("nope") is graph
 
     async def test_guidance_prompt_uses_located_subgraph(self) -> None:
         llm = ScriptedLLM(responses=["g"])
         adapter = PGAdapter(
-            solver=StaticSolver(), graph=make_sample_graph(), llm=llm, guidance_hops=0
+            solver=StaticSolver(), graph=SampleGraphs.three_node(), llm=llm, guidance_hops=0
         )
         await adapter.step(query="q", trajectory=[("answer", "done")])
         assert "# Subgraph: test::sub::answer::h0" in llm.calls[0]["user"]

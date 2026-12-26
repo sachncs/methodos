@@ -1,21 +1,13 @@
-"""Double fixtures and shared helpers for `methodos` tests.
+"""Shared test doubles and builders for `methodos` tests.
 
-This module exposes the standard scripted doubles used across the test
-suite:
 - `ScriptedLLM`: `LLMClient` returning canned responses in order.
 - `SequenceSolver`: `Solver` that returns a different action each call.
 - `StaticSolver`: `Solver` that returns a fixed action.
-- `RaisingSolver`: `Solver` that raises on every call.
-- `InMemoryRepository`: in-process `Repository` Protocol implementation.
-- `SilentVectorIndex`: no-op `VectorIndex` Protocol implementation.
-- Standard fixtures: `scripted_llm`, `sequence_solver`, `sample_graph`,
-  `in_memory_repository`.
+- `InMemoryRepository`: in-process implementation of the `Repository` protocol.
+- `SampleGraphs`: shared graph builders.
 
-Engineering:
-- All helpers are part of the public test API (no leading underscores).
-- Doubles satisfy their respective Protocols via duck typing (no
-  inheritance).
-- Single shared source so future tests can reuse without duplication.
+The module defines no pytest fixtures: fixtures live as methods on the test
+classes that use them.
 """
 
 from __future__ import annotations
@@ -24,10 +16,9 @@ import importlib.util
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-import pytest
 from pydantic import BaseModel
 
-from methodos.adapter import AgentState, GuidanceCache
+from methodos.adapter import AgentState
 from methodos.domain.schema import (
     Attribute,
     Edge,
@@ -115,18 +106,6 @@ class StaticSolver:
     async def step(self, state: AgentState) -> str:
         self.states_seen.append(state)
         return self.action
-
-
-class RaisingSolver:
-    """Solver that raises a fixed exception on every call."""
-
-    def __init__(self, exc: Exception | None = None) -> None:
-        self.exc = exc or RuntimeError("solver failed")
-        self.call_count = 0
-
-    async def step(self, state: AgentState) -> str:
-        self.call_count += 1
-        raise self.exc
 
 
 class InMemoryRepository:
@@ -230,89 +209,52 @@ class InMemoryRepository:
                 yield event
 
 
-class SilentVectorIndex:
-    """No-op VectorIndex that satisfies the duck-typed protocol."""
+class SampleGraphs:
+    """Shared graph builders."""
 
-    def upsert(self, key: str, vector: list[float]) -> None:
-        pass
-
-    def query(self, vector: list[float], k: int) -> list[Any]:
-        return []
-
-
-# ----------------------------------------------------------------------------
-# Standard fixtures
-# ----------------------------------------------------------------------------
-
-
-def make_sample_graph() -> ProceduralGraph:
-    """Construct a small three-node graph used across many tests."""
-    attr_search = Attribute(
-        condition="need information",
-        guidance="call search with focused query",
-        pitfalls="do not search with the full question",
-    )
-    attr_answer = Attribute(
-        condition="have enough information",
-        guidance="synthesize a concise answer",
-        pitfalls="do not repeat observations",
-    )
-    return ProceduralGraph(
-        id="test",
-        nodes={
-            "start": Node(id="start", description="begin task"),
-            "search": Node(id="search", description="search Wikipedia"),
-            "answer": Node(id="answer", description="final answer"),
-        },
-        edges=[
-            Edge(
-                src="start",
-                dst="search",
-                relation=Relation.LEADS_TO,
-                attribute=attr_search,
-            ),
-            Edge(
-                src="search",
-                dst="answer",
-                relation=Relation.LEADS_TO,
-                attribute=attr_answer,
-            ),
-        ],
-        terminal_ids={"answer"},
-        metadata={"purpose": "test"},
-    )
-
-
-@pytest.fixture
-def scripted_llm() -> ScriptedLLM:
-    """Default ScriptedLLM with one canned response."""
-    return ScriptedLLM(responses=["guidance-text"])
-
-
-@pytest.fixture
-def sequence_solver() -> SequenceSolver:
-    """Solver that yields a fixed sequence of actions."""
-    return SequenceSolver(actions=["search", "answer"])
-
-
-@pytest.fixture
-def sample_graph() -> ProceduralGraph:
-    """Standard three-node graph for adapter tests."""
-    return make_sample_graph()
-
-
-@pytest.fixture
-def in_memory_repository() -> InMemoryRepository:
-    """In-memory Repository instance."""
-    return InMemoryRepository()
+    @staticmethod
+    def three_node() -> ProceduralGraph:
+        """Return the small `start -> search -> answer` graph used across many tests."""
+        attr_search = Attribute(
+            condition="need information",
+            guidance="call search with focused query",
+            pitfalls="do not search with the full question",
+        )
+        attr_answer = Attribute(
+            condition="have enough information",
+            guidance="synthesize a concise answer",
+            pitfalls="do not repeat observations",
+        )
+        return ProceduralGraph(
+            id="test",
+            nodes={
+                "start": Node(id="start", description="begin task"),
+                "search": Node(id="search", description="search Wikipedia"),
+                "answer": Node(id="answer", description="final answer"),
+            },
+            edges=[
+                Edge(
+                    src="start",
+                    dst="search",
+                    relation=Relation.LEADS_TO,
+                    attribute=attr_search,
+                ),
+                Edge(
+                    src="search",
+                    dst="answer",
+                    relation=Relation.LEADS_TO,
+                    attribute=attr_answer,
+                ),
+            ],
+            terminal_ids={"answer"},
+            metadata={"purpose": "test"},
+        )
 
 
 __all__ = [
     "InMemoryRepository",
-    "RaisingSolver",
+    "SampleGraphs",
     "ScriptedLLM",
     "SequenceSolver",
-    "SilentVectorIndex",
     "StaticSolver",
-    "make_sample_graph",
 ]
