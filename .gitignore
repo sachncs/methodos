@@ -47,6 +47,7 @@ plan.md
 
 # Runtime data
 data/
+!site/src/data/
 *.db
 *.db-shm
 *.db-wal

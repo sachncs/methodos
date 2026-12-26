@@ -1,0 +1,110 @@
+{
+  "id": "multihop-qa-example",
+  "schema_version": 1,
+  "revision": 0,
+  "nodes": {
+    "start": { "id": "start", "description": "begin task" },
+    "decompose": { "id": "decompose", "description": "split the question into hops" },
+    "search": { "id": "search", "description": "search Wikipedia" },
+    "lookup": { "id": "lookup", "description": "look up a keyword in the current page" },
+    "refine_query": { "id": "refine_query", "description": "rewrite the search query" },
+    "verify": { "id": "verify", "description": "check the bridge entity across hops" },
+    "answer": { "id": "answer", "description": "final answer" }
+  },
+  "edges": [
+    {
+      "src": "start",
+      "dst": "decompose",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "the question needs facts about more than one entity",
+        "guidance": "name the bridge entity and the attribute the question asks for",
+        "pitfalls": "don't answer from memory before searching"
+      }
+    },
+    {
+      "src": "start",
+      "dst": "search",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "need information",
+        "guidance": "call search with focused query",
+        "pitfalls": "don't search with the full question"
+      }
+    },
+    {
+      "src": "decompose",
+      "dst": "search",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "the hops are identified",
+        "guidance": "search for the entity in the first hop",
+        "pitfalls": "don't merge both hops into one query"
+      }
+    },
+    {
+      "src": "search",
+      "dst": "lookup",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "a relevant page was found but the fact is not in its summary",
+        "guidance": "look up a distinctive keyword from the question in that page",
+        "pitfalls": "don't repeat the same search"
+      }
+    },
+    {
+      "src": "search",
+      "dst": "refine_query",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "the results are not relevant",
+        "guidance": "rewrite the query with an alias or a more specific entity name",
+        "pitfalls": "don't just add more words from the question"
+      }
+    },
+    {
+      "src": "refine_query",
+      "dst": "lookup",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "the rewritten query returns a relevant page",
+        "guidance": "look up the keyword in the new page",
+        "pitfalls": "don't drift to a different topic"
+      }
+    },
+    {
+      "src": "search",
+      "dst": "answer",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "have enough info",
+        "guidance": "synthesize a concise answer",
+        "pitfalls": "don't repeat observations"
+      }
+    },
+    {
+      "src": "lookup",
+      "dst": "verify",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "a candidate fact is located",
+        "guidance": "check that the bridge entity is the same in both hops",
+        "pitfalls": "don't accept a fact about a similarly named entity"
+      }
+    },
+    {
+      "src": "verify",
+      "dst": "answer",
+      "relation": "leads_to",
+      "attribute": {
+        "condition": "both hops agree",
+        "guidance": "answer with the shortest span that matches the question",
+        "pitfalls": "don't include the explanation in the answer"
+      }
+    }
+  ],
+  "terminal_ids": ["answer"],
+  "metadata": {
+    "note": "Illustrative graph for the site demo; extends the README example."
+  }
+}

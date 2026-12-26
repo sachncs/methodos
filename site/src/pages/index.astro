@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import CodeBlock from "../components/CodeBlock.astro";
+import GraphDemo from "../components/GraphDemo.astro";
 import { REPO, REPO_BLOB, url } from "../lib/site";
 
 const install = 'pip install "git+https://github.com/sachncs/methodos"';
@@ -177,6 +178,15 @@ const resources = [
           </li>
         ))}
       </ol>
+      <div class="demo-intro">
+        <h3>Try it: localization on an example graph</h3>
+        <p>
+          A multi-hop question-answering procedure in methodos’s <code>ProceduralGraph</code> JSON format (it extends the
+          README example). Pick the agent’s last action and a radius to see exactly which nodes and edges the
+          guidance is built from.
+        </p>
+      </div>
+      <GraphDemo />
     </div>
   </section>
 
@@ -416,6 +426,19 @@ const resources = [
     right: 16px;
     color: var(--muted);
     font: var(--text-xs) var(--font-mono);
+  }
+  .demo-intro {
+    max-width: 680px;
+    margin-top: 64px;
+  }
+  .demo-intro h3 {
+    margin: 0 0 8px;
+    font-size: 1.375rem;
+    letter-spacing: -0.02em;
+  }
+  .demo-intro p {
+    margin: 0;
+    color: var(--muted);
   }
   .note {
     max-width: 72ch;

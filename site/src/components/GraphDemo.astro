@@ -1,0 +1,611 @@
+---
+/**
+ * Interactive procedural-graph demo. The graph is embedded at build time from
+ * src/data/example-graph.json (ProceduralGraph wire format). Selecting a node
+ * reproduces methodos's neighbourhood extraction: nodes reachable within h
+ * directed hops, plus every edge whose endpoints are both in that set.
+ */
+import graph from "../data/example-graph.json";
+
+type Point = { x: number; y: number };
+interface GraphEdge {
+  src: string;
+  dst: string;
+  relation: string;
+  attribute: { condition: string; guidance: string; pitfalls: string };
+}
+
+const nodes = Object.values(graph.nodes) as { id: string; description: string }[];
+const edges = graph.edges as GraphEdge[];
+const terminals = new Set(graph.terminal_ids);
+
+// Hand-tuned positions for the wide (landscape) layout; unknown nodes are
+// placed on a fallback row so a changed graph still renders.
+const wide: Record<string, Point> = {
+  start: { x: 80, y: 200 },
+  decompose: { x: 235, y: 80 },
+  search: { x: 390, y: 200 },
+  lookup: { x: 560, y: 80 },
+  refine_query: { x: 560, y: 320 },
+  verify: { x: 730, y: 80 },
+  answer: { x: 880, y: 200 },
+};
+nodes.forEach((node, i) => {
+  wide[node.id] ??= { x: 80 + ((i * 140) % 800), y: 380 };
+});
+// The tall (portrait) layout transposes the wide one.
+const tall: Record<string, Point> = Object.fromEntries(
+  Object.entries(wide).map(([id, p]) => [id, { x: p.y * 0.95 + 20, y: p.x }]),
+);
+
+const nodeWidth = (id: string) => Math.max(76, id.length * 8.4 + 30);
+const NODE_H = 34;
+
+/** Point where a ray from the centre of a node leaves its (padded) box. */
+function boundary(center: Point, toward: Point, id: string, pad = 4): Point {
+  const dx = toward.x - center.x;
+  const dy = toward.y - center.y;
+  const hw = nodeWidth(id) / 2 + pad;
+  const hh = NODE_H / 2 + pad;
+  const t = Math.min(dx === 0 ? Infinity : hw / Math.abs(dx), dy === 0 ? Infinity : hh / Math.abs(dy));
+  return { x: center.x + dx * t, y: center.y + dy * t };
+}
+
+function cubicAt(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+    y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+  };
+}
+
+/** Number of sampled curve points that fall inside other nodes' boxes. */
+function collisions(layout: Record<string, Point>, edge: GraphEdge, pts: Point[]): number {
+  let hits = 0;
+  for (const [id, c] of Object.entries(layout)) {
+    if (id === edge.src || id === edge.dst) continue;
+    const hw = nodeWidth(id) / 2 + 10;
+    const hh = NODE_H / 2 + 10;
+    hits += pts.filter((p) => Math.abs(p.x - c.x) < hw && Math.abs(p.y - c.y) < hh).length;
+  }
+  return hits;
+}
+
+function edgePath(layout: Record<string, Point>, edge: GraphEdge): string {
+  const a = layout[edge.src];
+  const b = layout[edge.dst];
+  const straightHits = collisions(
+    layout,
+    edge,
+    Array.from({ length: 21 }, (_, i) => ({ x: a.x + ((b.x - a.x) * i) / 20, y: a.y + ((b.y - a.y) * i) / 20 })),
+  );
+  if (straightHits === 0) {
+    const s = boundary(a, b, edge.src, 2);
+    const e = boundary(b, a, edge.dst, 4);
+    return `M${s.x.toFixed(1)} ${s.y.toFixed(1)} L${e.x.toFixed(1)} ${e.y.toFixed(1)}`;
+  }
+  // Bow the edge to whichever side crosses fewer nodes.
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  const nx = -(b.y - a.y) / len;
+  const ny = (b.x - a.x) / len;
+  let best = "";
+  let bestHits = Infinity;
+  for (const bow of [70, -70, 110, -110]) {
+    const c1 = { x: a.x + (b.x - a.x) / 3 + nx * bow, y: a.y + (b.y - a.y) / 3 + ny * bow };
+    const c2 = { x: a.x + (2 * (b.x - a.x)) / 3 + nx * bow, y: a.y + (2 * (b.y - a.y)) / 3 + ny * bow };
+    const hits = collisions(layout, edge, Array.from({ length: 21 }, (_, i) => cubicAt(a, c1, c2, b, i / 20)));
+    if (hits < bestHits) {
+      bestHits = hits;
+      const s = boundary(a, c1, edge.src, 2);
+      const e = boundary(b, c2, edge.dst, 4);
+      best = `M${s.x.toFixed(1)} ${s.y.toFixed(1)} C${c1.x.toFixed(1)} ${c1.y.toFixed(1)} ${c2.x.toFixed(1)} ${c2.y.toFixed(1)} ${e.x.toFixed(1)} ${e.y.toFixed(1)}`;
+    }
+  }
+  return best;
+}
+
+const layouts = [
+  { name: "wide", layout: wide, viewBox: "0 0 960 380" },
+  { name: "tall", layout: tall, viewBox: "0 0 400 960" },
+];
+
+const data = JSON.stringify({ nodes: nodes.map((n) => n.id), edges, terminals: [...terminals] });
+---
+<div class="demo" data-graph-demo data-graph={data}>
+  <div class="canvas">
+    <div class="controls">
+      <fieldset class="hops">
+        <legend>Neighbourhood radius <span class="mono">h</span></legend>
+        {[1, 2, 3].map((h) => (
+          <label>
+            <input type="radio" name="graph-hops" value={h} checked={h === 2} data-hops />
+            <span>{h}{h === 2 && <span class="default"> (default)</span>}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p class="hint">Select a node: that is the agent’s last action.</p>
+    </div>
+
+    {layouts.map(({ name, layout, viewBox }) => (
+      <svg class={`graph graph--${name}`} viewBox={viewBox} role="group" aria-label="Example procedural graph">
+        <defs>
+          <marker id={`arrow-${name}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 10 5 0 10z" class="arrow" />
+          </marker>
+          <marker id={`arrow-${name}-on`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 10 5 0 10z" class="arrow arrow--on" />
+          </marker>
+        </defs>
+        <g class="edges" aria-hidden="true">
+          {edges.map((edge, i) => (
+            <path
+              class="edge"
+              d={edgePath(layout, edge)}
+              data-edge={i}
+              data-marker={`arrow-${name}`}
+              marker-end={`url(#arrow-${name})`}
+            />
+          ))}
+        </g>
+        <g class="nodes">
+          {nodes.map((node) => {
+            const p = layout[node.id];
+            const w = nodeWidth(node.id);
+            return (
+              <g
+                class="node"
+                data-node={node.id}
+                transform={`translate(${p.x} ${p.y})`}
+                role="button"
+                tabindex="0"
+                aria-pressed="false"
+                aria-label={`${node.id}: ${node.description}${terminals.has(node.id) ? " (terminal)" : ""}`}
+              >
+                <rect x={-w / 2} y={-NODE_H / 2} width={w} height={NODE_H} rx="17" />
+                {terminals.has(node.id) && (
+                  <rect class="terminal-ring" x={-w / 2 - 4} y={-NODE_H / 2 - 4} width={w + 8} height={NODE_H + 8} rx="21" />
+                )}
+                <text text-anchor="middle" dominant-baseline="central">{node.id}</text>
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+    ))}
+    <ul class="legend" aria-hidden="true">
+      <li><span class="swatch swatch--current"></span>last action</li>
+      <li><span class="swatch swatch--in"></span>in neighbourhood</li>
+      <li><span class="swatch swatch--out"></span>not shown to the agent</li>
+    </ul>
+  </div>
+
+  <div class="panel" role="region" aria-labelledby="graph-panel-title" tabindex="0" data-panel>
+    <p class="panel-eyebrow">Localized subgraph</p>
+    <h3 class="panel-title" id="graph-panel-title">
+      Last action <code data-current>start</code>
+    </h3>
+    <p class="panel-summary" aria-live="polite" data-summary></p>
+    <ol class="edge-list" data-edge-list></ol>
+    <p class="panel-foot">
+      These edge attributes are what <code>PGAdapter</code> passes to the guidance LLM; the paragraph it writes is
+      model output and is not shown here.
+    </p>
+  </div>
+</div>
+
+<script>
+  interface DemoEdge {
+    src: string;
+    dst: string;
+    relation: string;
+    attribute: { condition: string; guidance: string; pitfalls: string };
+  }
+  interface DemoData {
+    nodes: string[];
+    edges: DemoEdge[];
+    terminals: string[];
+  }
+
+  /** Same rule as methodos.domain: h directed hops, edges with both ends inside. */
+  function neighbourhood(data: DemoData, root: string, h: number) {
+    const keep = new Set([root]);
+    let frontier = [root];
+    for (let hop = 0; hop < h; hop++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        for (const edge of data.edges) {
+          if (edge.src === id && !keep.has(edge.dst)) {
+            keep.add(edge.dst);
+            next.push(edge.dst);
+          }
+        }
+      }
+      frontier = next;
+    }
+    const edgeIdx = data.edges.flatMap((e, i) => (keep.has(e.src) && keep.has(e.dst) ? [i] : []));
+    return { nodes: keep, edges: edgeIdx };
+  }
+
+  for (const root of document.querySelectorAll<HTMLElement>("[data-graph-demo]")) {
+    const data = JSON.parse(root.dataset.graph ?? "{}") as DemoData;
+    const nodeEls = [...root.querySelectorAll<SVGGElement>("[data-node]")];
+    const edgeEls = [...root.querySelectorAll<SVGPathElement>("[data-edge]")];
+    const hopInputs = [...root.querySelectorAll<HTMLInputElement>("[data-hops]")];
+    const current = root.querySelector<HTMLElement>("[data-current]");
+    const summary = root.querySelector<HTMLElement>("[data-summary]");
+    const list = root.querySelector<HTMLOListElement>("[data-edge-list]");
+    let selected = "start";
+    let hops = 2;
+
+    const paint = (focusId: string) => {
+      const sub = neighbourhood(data, focusId, hops);
+      root.dataset.active = focusId;
+      for (const el of nodeEls) {
+        const id = el.dataset.node ?? "";
+        el.classList.toggle("is-current", id === focusId);
+        el.classList.toggle("is-in", sub.nodes.has(id) && id !== focusId);
+        el.classList.toggle("is-out", !sub.nodes.has(id));
+        el.setAttribute("aria-pressed", String(id === selected));
+      }
+      for (const el of edgeEls) {
+        const on = sub.edges.includes(Number(el.dataset.edge));
+        el.classList.toggle("is-on", on);
+        el.setAttribute("marker-end", `url(#${el.dataset.marker}${on ? "-on" : ""})`);
+      }
+      return sub;
+    };
+
+    const render = () => {
+      const sub = paint(selected);
+      if (current) current.textContent = selected;
+      const n = sub.nodes.size;
+      const e = sub.edges.length;
+      if (summary) {
+        summary.textContent =
+          e === 0
+            ? `With h=${hops}, “${selected}” has no outgoing edges — it is a terminal node, so there is no next step to guide.`
+            : `With h=${hops}, the agent sees ${n} of ${data.nodes.length} nodes and ${e} of ${data.edges.length} edges.`;
+      }
+      if (!list) return;
+      list.replaceChildren();
+      for (const i of sub.edges) {
+        const edge = data.edges[i];
+        const li = document.createElement("li");
+        li.dataset.edgeItem = String(i);
+        const head = document.createElement("p");
+        head.className = "edge-head";
+        head.innerHTML = `<code></code> <span aria-hidden="true">→</span><span class="visually-hidden">leads to</span> <code></code>`;
+        const codes = head.querySelectorAll("code");
+        codes[0].textContent = edge.src;
+        codes[1].textContent = edge.dst;
+        const dl = document.createElement("dl");
+        for (const key of ["condition", "guidance", "pitfalls"] as const) {
+          const dt = document.createElement("dt");
+          dt.textContent = key;
+          const dd = document.createElement("dd");
+          dd.textContent = edge.attribute[key];
+          dl.append(dt, dd);
+        }
+        li.append(head, dl);
+        li.addEventListener("mouseenter", () => edgeEls.forEach((el) => el.classList.toggle("is-hot", el.dataset.edge === String(i))));
+        li.addEventListener("mouseleave", () => edgeEls.forEach((el) => el.classList.remove("is-hot")));
+        list.append(li);
+      }
+    };
+
+    const select = (id: string) => {
+      selected = id;
+      render();
+    };
+
+    for (const el of nodeEls) {
+      const id = el.dataset.node ?? "";
+      el.addEventListener("click", () => select(id));
+      el.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select(id);
+        }
+      });
+      // Hover previews a node's neighbourhood without changing the selection.
+      el.addEventListener("mouseenter", () => paint(id));
+      el.addEventListener("mouseleave", () => paint(selected));
+    }
+    for (const input of hopInputs) {
+      input.addEventListener("change", () => {
+        hops = Number(input.value);
+        render();
+      });
+    }
+    render();
+  }
+</script>
+
+<style>
+  .demo {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 16px;
+    margin-top: 40px;
+  }
+  .canvas,
+  .panel {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .canvas {
+    display: flex;
+    flex-direction: column;
+    padding: 18px;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 20px;
+  }
+  .hops {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    float: left;
+    margin-right: 8px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  .mono {
+    font-family: var(--font-mono);
+  }
+  .hops label {
+    position: relative;
+    display: inline-flex;
+  }
+  .hops input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .hops label > span {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    min-width: 40px;
+    justify-content: center;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    color: var(--ink-2);
+    font: 500 var(--text-sm) var(--font-mono);
+  }
+  .hops .default {
+    margin-left: 4px;
+    color: var(--muted);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+  }
+  .hops input:checked + span {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--paper);
+  }
+  .hops input:checked + span .default {
+    color: inherit;
+  }
+  .hops input:focus-visible + span {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  .graph {
+    width: 100%;
+    height: auto;
+    margin: 12px 0 4px;
+    overflow: visible;
+  }
+  .graph--wide {
+    margin-block: auto;
+  }
+  .graph--tall {
+    display: none;
+    max-width: 360px;
+    align-self: center;
+  }
+  .edge {
+    fill: none;
+    stroke: var(--line-strong);
+    stroke-width: 1.6;
+    transition: stroke 0.15s ease, opacity 0.15s ease;
+  }
+  .edge.is-on {
+    stroke: var(--ink);
+    stroke-width: 2;
+  }
+  .edge.is-hot {
+    stroke: var(--accent-text);
+    stroke-width: 3.5;
+  }
+  .arrow {
+    fill: var(--line-strong);
+  }
+  .arrow--on {
+    fill: var(--ink);
+  }
+  .node {
+    cursor: pointer;
+    outline: none;
+  }
+  .node rect:first-child {
+    fill: var(--surface);
+    stroke: var(--ink);
+    stroke-width: 1.5;
+    transition: fill 0.15s ease, opacity 0.15s ease;
+  }
+  .node text {
+    fill: var(--ink);
+    font: 500 14px var(--font-mono);
+    pointer-events: none;
+  }
+  .terminal-ring {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+  }
+  .node.is-in rect:first-child {
+    fill: var(--paper-3);
+  }
+  .node.is-current rect:first-child {
+    fill: var(--lime);
+    stroke: #131414;
+    stroke-width: 2;
+  }
+  .node.is-current text {
+    fill: #131414;
+    font-weight: 700;
+  }
+  .node.is-out rect:first-child {
+    stroke: var(--line-strong);
+    stroke-dasharray: 4 3;
+  }
+  .node.is-out text {
+    fill: var(--muted);
+  }
+  .node:hover rect:first-child {
+    stroke-width: 2.5;
+  }
+  .node:focus-visible rect:first-child {
+    stroke: var(--focus);
+    stroke-width: 3;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin: 4px 0 0;
+    padding: 0;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    list-style: none;
+  }
+  .legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch {
+    width: 14px;
+    height: 10px;
+    border: 1px solid var(--ink);
+    border-radius: 5px;
+  }
+  .swatch--current {
+    background: var(--lime);
+  }
+  .swatch--in {
+    background: var(--paper-3);
+  }
+  .swatch--out {
+    border-style: dashed;
+    border-color: var(--muted);
+    background: var(--surface);
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    padding: 20px 22px;
+    max-height: 560px;
+    overflow: auto;
+  }
+  .panel-eyebrow {
+    margin: 0;
+    color: var(--accent-text);
+    font: 500 var(--text-xs) / 1.4 var(--font-mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .panel-title {
+    margin: 8px 0 4px;
+    font-size: 1.125rem;
+  }
+  .panel-summary {
+    margin: 0 0 12px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+  .edge-list {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .edge-list :global(li) {
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+  }
+  .edge-list :global(.edge-head) {
+    margin: 0 0 6px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  .edge-list :global(dl) {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 12px;
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+  .edge-list :global(dt) {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1.9;
+  }
+  .edge-list :global(dd) {
+    margin: 0;
+    color: var(--ink-2);
+    line-height: 1.5;
+  }
+  .panel-foot {
+    margin: 14px 0 0;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+
+  @media (max-width: 1023px) {
+    .demo {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .panel {
+      max-height: none;
+    }
+  }
+  @media (max-width: 640px) {
+    .graph--wide {
+      display: none;
+    }
+    .graph--tall {
+      display: block;
+    }
+  }
+</style>
