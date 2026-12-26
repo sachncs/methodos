@@ -136,7 +136,6 @@ class ConventionChecker:
 
     ROOT = Path(__file__).resolve().parents[2]
     SOURCE_DIRECTORIES = ("methodos", "eval", "scripts", "examples", "tests")
-    BASELINE = Path(__file__).resolve().parent / "violations.txt"
 
     def sources(self) -> list[Path]:
         """Return every Python file covered by the conventions."""
@@ -153,10 +152,6 @@ class ConventionChecker:
             visitor.visit(ast.parse(path.read_text(), filename=str(path)))
             found.extend(visitor.violations)
         return found
-
-    def baseline(self) -> int:
-        """Return the committed violation ceiling (0 when no file exists)."""
-        return int(self.BASELINE.read_text().strip()) if self.BASELINE.exists() else 0
 
     def summary(self) -> str:
         """Return per-rule and per-file counts plus every violation."""
