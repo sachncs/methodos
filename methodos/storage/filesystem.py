@@ -208,19 +208,31 @@ class FilesystemRepository:
             graph: Graph to store; its `revision` is updated in place.
         """
         with self.tracer.span("save_graph", graph_id=graph.id):
-            graph_dir = self.graph_dir(graph.id)
-            graph_dir.mkdir(parents=True, exist_ok=True)
-            if (graph_dir / "graph.json").exists():
-                existing = await self.load_graph(graph.id)
-                graph.revision = existing.revision + 1
-            target = await self.write_graph_file(graph_dir, graph)
-            logger.info(
-                "graph_saved",
-                backend="filesystem",
-                graph_id=graph.id,
-                revision=graph.revision,
-                path=str(target),
-            )
+            async with self.graph_lock(graph.id):
+                await self.replace_graph(graph)
+
+    async def replace_graph(self, graph: ProceduralGraph) -> None:
+        """Write `graph` over the stored one, advancing the revision.
+
+        The caller must hold `graph_lock(graph.id)`, so the revision read and
+        the write cannot interleave with another writer in this process.
+
+        Args:
+            graph: Graph to store; its `revision` is updated in place.
+        """
+        graph_dir = self.graph_dir(graph.id)
+        graph_dir.mkdir(parents=True, exist_ok=True)
+        if (graph_dir / "graph.json").exists():
+            existing = await self.load_graph(graph.id)
+            graph.revision = existing.revision + 1
+        target = await self.write_graph_file(graph_dir, graph)
+        logger.info(
+            "graph_saved",
+            backend="filesystem",
+            graph_id=graph.id,
+            revision=graph.revision,
+            path=str(target),
+        )
 
     async def create_graph(self, graph: ProceduralGraph) -> None:
         """Create a graph atomically without replacing an existing graph.
@@ -270,7 +282,7 @@ class FilesystemRepository:
                         current_revision=existing.revision,
                     )
                 updated = graph.model_copy(update={"revision": existing.revision + 1})
-                await self.save_graph(updated)
+                await self.replace_graph(updated)
                 return updated
 
     async def snapshot(self, graph_id: str, tag: str) -> None:
@@ -365,29 +377,31 @@ class FilesystemRepository:
         """
         with self.tracer.span("restore_snapshot", graph_id=graph_id):
             StorageComponent.validate(tag, field="tag")
-            current = await self.load_graph(graph_id)
-            if expected_revision is not None and current.revision != expected_revision:
-                raise GraphRevisionConflictError.detected(
-                    backend="filesystem",
-                    graph_id=graph_id,
-                    expected_revision=expected_revision,
-                    current_revision=current.revision,
-                )
-            path = self.graph_dir(graph_id) / "snapshots" / f"{tag}.json"
-            if not path.exists():
-                raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
-            async with aiofiles.open(path, encoding="utf-8") as f:
-                snapshot = ProceduralGraph.model_validate_json(await f.read())
-            restored = snapshot.model_copy(update={"id": graph_id})
-            await self.save_graph(restored)
+            async with self.graph_lock(graph_id):
+                current = await self.load_graph(graph_id)
+                if expected_revision is not None and current.revision != expected_revision:
+                    raise GraphRevisionConflictError.detected(
+                        backend="filesystem",
+                        graph_id=graph_id,
+                        expected_revision=expected_revision,
+                        current_revision=current.revision,
+                    )
+                path = self.graph_dir(graph_id) / "snapshots" / f"{tag}.json"
+                if not path.exists():
+                    raise FileNotFoundError(f"snapshot {tag!r} not found for graph {graph_id!r}")
+                async with aiofiles.open(path, encoding="utf-8") as f:
+                    snapshot = ProceduralGraph.model_validate_json(await f.read())
+                restored = snapshot.model_copy(update={"id": graph_id})
+                await self.replace_graph(restored)
+                stored = await self.load_graph(graph_id)
             logger.info(
                 "graph_restored",
                 backend="filesystem",
                 graph_id=graph_id,
                 tag=tag,
-                revision=restored.revision,
+                revision=stored.revision,
             )
-            return await self.load_graph(graph_id)
+            return stored
 
     async def append_trajectory(self, graph_id: str, split: str, trajectory: Trajectory) -> None:
         """Append `trajectory` to `graph_id`'s `split` log.

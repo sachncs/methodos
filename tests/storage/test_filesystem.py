@@ -229,6 +229,37 @@ class TestFilesystemRepository:
         assert sum(isinstance(outcome, GraphRevisionConflictError) for outcome in outcomes) == 7
         assert (await repo.load_graph("concurrent")).revision == 1
 
+    async def test_concurrent_restore_and_compare_and_swap_have_one_winner(
+        self, tmp_path: Path
+    ) -> None:
+        repo = FilesystemRepository(root=tmp_path)
+        graph = StorageSamples.graph("restore-race")
+        await repo.save_graph(graph)
+        await repo.snapshot("restore-race", "v0")
+
+        outcomes = await asyncio.gather(
+            repo.restore_snapshot("restore-race", "v0", expected_revision=0),
+            *(
+                repo.save_graph_if_revision(
+                    graph.model_copy(update={"metadata": {"writer": index}}),
+                    expected_revision=0,
+                )
+                for index in range(4)
+            ),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(outcome, ProceduralGraph) for outcome in outcomes) == 1
+        assert sum(isinstance(outcome, GraphRevisionConflictError) for outcome in outcomes) == 4
+        assert (await repo.load_graph("restore-race")).revision == 1
+
+    async def test_concurrent_saves_advance_the_revision_once_each(self, tmp_path: Path) -> None:
+        repo = FilesystemRepository(root=tmp_path)
+        await repo.save_graph(StorageSamples.graph("save-race"))
+        await asyncio.gather(
+            *(repo.save_graph(StorageSamples.graph("save-race")) for _ in range(5))
+        )
+        assert (await repo.load_graph("save-race")).revision == 5
+
     async def test_lifecycle_methods_are_no_ops(self, tmp_path: Path) -> None:
         repo = FilesystemRepository(root=tmp_path)
         await repo.initialize()
