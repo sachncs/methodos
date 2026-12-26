@@ -1,6 +1,6 @@
 """Pure-ASGI request hardening: body limits, rate limits, auth and telemetry.
 
-`RequestHardeningMiddleware` is the outermost application middleware. For
+`RequestHardeningMiddleware` wraps the application, inside CORS. For
 every HTTP request it assigns a correlation id, reads the body under a size
 limit and per-chunk deadline, applies the rate limit and authentication to
 non-public paths, and adds security headers, metrics and a completion log to
@@ -244,7 +244,7 @@ class InMemoryRateLimiter:
 
 
 class RequestHardeningMiddleware:
-    """Outermost ASGI middleware applying the service's request policy.
+    """ASGI middleware applying the service's request policy, inside CORS.
 
     Attributes:
         app: The wrapped application.

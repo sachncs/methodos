@@ -181,7 +181,10 @@ flowchart TD
 `ApiApplication.build` assembles the FastAPI app. `RequestHardeningMiddleware`
 is a pure-ASGI middleware outside the routes. It reads the body once into
 `BufferedReceive`, which replays it to the application, so no private
-Starlette attributes are touched.
+Starlette attributes are touched. When `METHODOS_CORS_ORIGINS` is set,
+Starlette's `CORSMiddleware` wraps it: CORS answers browser preflights
+before any API-key check or rate limit, and adds its headers to the
+middleware's own rejections.
 
 ```mermaid
 sequenceDiagram

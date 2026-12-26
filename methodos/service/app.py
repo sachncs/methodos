@@ -1,8 +1,8 @@
 """Assembly of the FastAPI application.
 
 `ApiApplication` wires a repository, an LLM client and validated settings
-into a FastAPI app: exception handlers, CORS, the request-hardening
-middleware and the route classes. `ApiApplication.from_env()` builds the
+into a FastAPI app: exception handlers, the request-hardening middleware
+wrapped by CORS, and the route classes. `ApiApplication.from_env()` builds the
 default backends from environment variables.
 """
 
@@ -158,14 +158,6 @@ class ApiApplication:
         """
         app = FastAPI(title="methodos", version=__version__, lifespan=self.lifespan)
         self.errors.install(app)
-        if self.settings.cors_origins:
-            app.add_middleware(
-                CORSMiddleware,
-                allow_origins=list(self.settings.cors_origins),
-                allow_credentials=False,
-                allow_methods=list(self.CORS_METHODS),
-                allow_headers=list(self.CORS_HEADERS),
-            )
         app.add_middleware(
             RequestHardeningMiddleware,
             authenticator=self.authenticator,
@@ -175,6 +167,16 @@ class ApiApplication:
             max_body_bytes=self.settings.max_body_bytes,
             body_read_timeout_seconds=self.settings.body_read_timeout_seconds,
         )
+        # Added last, so outermost: CORS answers preflights before the API-key
+        # check and adds its headers to the hardening middleware's rejections.
+        if self.settings.cors_origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=list(self.settings.cors_origins),
+                allow_credentials=False,
+                allow_methods=list(self.CORS_METHODS),
+                allow_headers=list(self.CORS_HEADERS),
+            )
         graphs = TenantGraphs(self.repo, self.authenticator)
         HealthRoutes(
             self.repo,

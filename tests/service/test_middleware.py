@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -279,3 +280,50 @@ class TestRequestHardening(ServiceTestCase):
             assert response.status_code == 200
             assert response.headers["access-control-allow-origin"] == "https://console.example"
             assert "if-match" in response.headers["access-control-allow-headers"]
+
+
+class TestCorsWithAuthentication(ServiceTestCase):
+    ORIGIN = "https://console.example"
+    KEY = "cors-test-key-0123456789"
+
+    @pytest.fixture
+    def cors_client(
+        self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[TestClient]:
+        """Client of a service with API keys, CORS and a one-request rate limit."""
+        monkeypatch.setenv("METHODOS_API_KEYS", self.KEY)
+        monkeypatch.setenv("METHODOS_CORS_ORIGINS", self.ORIGIN)
+        monkeypatch.setenv("METHODOS_RATE_LIMIT_PER_MINUTE", "1")
+        app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
+        with TestClient(app) as test_client:
+            yield test_client
+
+    def test_preflight_is_answered_without_api_key(self, cors_client: TestClient) -> None:
+        for _ in range(3):
+            response = cors_client.options(
+                "/v1/graphs/g1",
+                headers={
+                    "origin": self.ORIGIN,
+                    "access-control-request-method": "GET",
+                    "access-control-request-headers": "x-api-key",
+                },
+            )
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == self.ORIGIN
+
+    def test_middleware_rejections_carry_cors_headers(self, cors_client: TestClient) -> None:
+        unauthorized = cors_client.get("/v1/graphs/g1", headers={"origin": self.ORIGIN})
+        assert unauthorized.status_code == 401
+        assert unauthorized.headers["access-control-allow-origin"] == self.ORIGIN
+        limited = cors_client.get(
+            "/v1/graphs/g1", headers={"origin": self.ORIGIN, "x-api-key": self.KEY}
+        )
+        assert limited.status_code == 429
+        assert limited.headers["access-control-allow-origin"] == self.ORIGIN
+        too_large = cors_client.post(
+            "/v1/graphs",
+            content=b"x" * (2 * 1024 * 1024),
+            headers={"origin": self.ORIGIN},
+        )
+        assert too_large.status_code == 413
+        assert too_large.headers["access-control-allow-origin"] == self.ORIGIN

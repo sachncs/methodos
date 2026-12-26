@@ -414,7 +414,7 @@ The `methodos` hosted service.
 | `HealthRoutes` | class | `methodos.service.routes` | Liveness, readiness and metrics endpoints. |
 | `IdempotentEvolutionRunner` | protocol | `methodos.service.runners` | Evolution runner capability for safe client retries. |
 | `ReadinessResponse` | model | `methodos.service.models` | Response body for `GET /ready`. |
-| `RequestHardeningMiddleware` | class | `methodos.service.middleware` | Outermost ASGI middleware applying the service's request policy. |
+| `RequestHardeningMiddleware` | class | `methodos.service.middleware` | ASGI middleware applying the service's request policy, inside CORS. |
 | `RequestValidator` | class | `methodos.service.security` | Validates identifiers, headers and deployment modes. |
 | `ScopedBudgetFactory` | dataclass | `methodos.service.budgets` | Builds the durable budget of one scope. |
 | `ServiceSettings` | dataclass | `methodos.service.settings` | Validated service configuration. |
@@ -477,7 +477,7 @@ Pure-ASGI request hardening: body limits, rate limits, auth and telemetry.
 | `BufferedReceive` | class | `(receive: Receive, body: bytes)` | ASGI `receive` that replays a fully read body once, then delegates. |
 | `InMemoryRateLimiter` | class | `()` | Process-local sliding one-minute window per key. |
 | `ObservedSend` | class | `(send: Send, *, method: str, path: str, request_id: str, started_at: float, log_completion: bool)` | ASGI `send` that hardens and measures the response. |
-| `RequestHardeningMiddleware` | class | `(app: ASGIApp, *, authenticator: ApiKeyAuthenticator, rate_limiter: RateLimiter, errors: ErrorResponder, rate_limit_per_minute: int, max_body_bytes: int, body_read_timeout_seconds: float)` | Outermost ASGI middleware applying the service's request policy. |
+| `RequestHardeningMiddleware` | class | `(app: ASGIApp, *, authenticator: ApiKeyAuthenticator, rate_limiter: RateLimiter, errors: ErrorResponder, rate_limit_per_minute: int, max_body_bytes: int, body_read_timeout_seconds: float)` | ASGI middleware applying the service's request policy, inside CORS. |
 | `RequestRejectedError` | exception | `(status_code: int, detail: object, code: str, headers: Mapping[str, str] \| None = None)` | Signals that the middleware answers a request without the app. |
 
 ### `methodos.service.models`
