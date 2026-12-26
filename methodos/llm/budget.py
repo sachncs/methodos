@@ -166,8 +166,11 @@ class TokenLimits:
         """
         input_tokens = self.estimate_tokens(system) + self.estimate_tokens(user)
         if input_tokens > self.max_input_tokens:
-            raise BudgetExceededError(
-                f"LLM input budget exceeded: {input_tokens} > {self.max_input_tokens}"
+            raise BudgetExceededError.detected(
+                f"LLM input budget exceeded: {input_tokens} > {self.max_input_tokens}",
+                limit="input_tokens",
+                requested_tokens=input_tokens,
+                max_input_tokens=self.max_input_tokens,
             )
         if output_tokens <= 0:
             raise ValueError("output_tokens must be positive")
@@ -238,16 +241,24 @@ class InMemoryTokenBudget:
         )
         requested = input_tokens + output_tokens
         if self.consumed_tokens + requested > self.limits.max_total_tokens:
-            raise BudgetExceededError(
+            raise BudgetExceededError.detected(
                 "LLM cumulative token budget exceeded: "
-                f"{self.consumed_tokens + requested} > {self.limits.max_total_tokens}"
+                f"{self.consumed_tokens + requested} > {self.limits.max_total_tokens}",
+                limit="total_tokens",
+                backend="memory",
+                requested_tokens=requested,
+                consumed_tokens=self.consumed_tokens,
             )
         request_cost = self.limits.cost(input_tokens=input_tokens, output_tokens=output_tokens)
         if self.consumed_cost_usd + request_cost > self.limits.max_cost_usd:
-            raise BudgetExceededError(
+            raise BudgetExceededError.detected(
                 "LLM cumulative cost budget exceeded: "
                 f"{self.consumed_cost_usd + request_cost:.8f} > "
-                f"{self.limits.max_cost_usd:.8f} USD"
+                f"{self.limits.max_cost_usd:.8f} USD",
+                limit="cost_usd",
+                backend="memory",
+                request_cost_usd=request_cost,
+                consumed_cost_usd=self.consumed_cost_usd,
             )
         self.consumed_tokens += requested
         self.consumed_cost_usd += request_cost
@@ -366,17 +377,25 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
             consumed_cost = 0.0 if row is None else float(row[1])
             total = consumed + requested
             if total > self.limits.max_total_tokens:
-                raise BudgetExceededError(
-                    "LLM cumulative token budget exceeded: "
-                    f"{total} > {self.limits.max_total_tokens}"
+                raise BudgetExceededError.detected(
+                    f"LLM cumulative token budget exceeded: {total} > {self.limits.max_total_tokens}",
+                    limit="total_tokens",
+                    backend="sqlite",
+                    key=self.key,
+                    requested_tokens=requested,
+                    consumed_tokens=consumed,
                 )
             total_cost = consumed_cost + self.limits.cost(
                 input_tokens=input_tokens, output_tokens=output_tokens
             )
             if total_cost > self.limits.max_cost_usd:
-                raise BudgetExceededError(
+                raise BudgetExceededError.detected(
                     f"LLM cumulative cost budget exceeded: {total_cost:.8f} > "
-                    f"{self.limits.max_cost_usd:.8f} USD"
+                    f"{self.limits.max_cost_usd:.8f} USD",
+                    limit="cost_usd",
+                    backend="sqlite",
+                    key=self.key,
+                    consumed_cost_usd=consumed_cost,
                 )
             connection.execute(
                 "INSERT INTO token_budgets (key, consumed_tokens, consumed_cost_usd) "
@@ -504,8 +523,12 @@ class PostgresTokenBudget:
         request_cost = self.limits.cost(input_tokens=input_tokens, output_tokens=output_tokens)
         max_cost = self.limits.max_cost_usd
         if requested > self.limits.max_total_tokens or request_cost > max_cost:
-            raise BudgetExceededError(
-                "LLM cumulative token budget exceeded for Postgres-backed budget"
+            raise BudgetExceededError.detected(
+                "LLM cumulative token budget exceeded for Postgres-backed budget",
+                limit="total_tokens_or_cost_usd",
+                backend="postgres",
+                key=self.key,
+                requested_tokens=requested,
             )
         pool = await self.postgres.open()
         async with pool.acquire() as connection:
@@ -524,8 +547,12 @@ class PostgresTokenBudget:
                 max_cost,
             )
         if row is None:
-            raise BudgetExceededError(
-                "LLM cumulative token budget exceeded for Postgres-backed budget"
+            raise BudgetExceededError.detected(
+                "LLM cumulative token budget exceeded for Postgres-backed budget",
+                limit="total_tokens_or_cost_usd",
+                backend="postgres",
+                key=self.key,
+                requested_tokens=requested,
             )
         self.consumed_tokens = int(row["consumed_tokens"])
         self.consumed_cost_usd += request_cost

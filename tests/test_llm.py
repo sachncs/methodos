@@ -32,6 +32,7 @@ from methodos.llm import (
     TokenLimits,
     TokenPricing,
 )
+from methodos.llm.client import CompletionUsage
 
 
 class SimpleSchema(BaseModel):
@@ -126,8 +127,13 @@ class BlockingCompletion:
 class LitellmModuleDouble:
     """Module-shaped double for monkeypatching `litellm` in the client module."""
 
-    def __init__(self, acompletion: ScriptedCompletion | BlockingCompletion) -> None:
+    def __init__(
+        self,
+        acompletion: ScriptedCompletion | BlockingCompletion,
+        model_cost: dict[str, dict[str, float]] | None = None,
+    ) -> None:
         self.acompletion = acompletion
+        self.model_cost = model_cost or {}
 
 
 class StubClient:
@@ -235,6 +241,22 @@ class SharedBudgetFactory:
     def __call__(self, scope: str) -> TokenBudget:
         del scope
         return self.budget
+
+
+class TestCompletionUsage:
+    def test_reads_usage_and_prices_it(self) -> None:
+        usage = CompletionUsage.from_response(
+            {"usage": {"prompt_tokens": 1000, "completion_tokens": 10}}
+        )
+        assert (usage.input_tokens, usage.output_tokens) == (1000, 10)
+        prices = {"input_cost_per_token": 0.001, "output_cost_per_token": 0.01}
+        assert usage.cost_usd(prices) == pytest.approx(1.1)
+        assert usage.cost_usd(None) is None
+
+    def test_missing_usage_has_no_cost(self) -> None:
+        usage = CompletionUsage.from_response({"choices": []})
+        assert (usage.input_tokens, usage.output_tokens) == (None, None)
+        assert usage.cost_usd({"input_cost_per_token": 1.0}) is None
 
 
 class TestTokenPricing:

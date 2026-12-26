@@ -11,7 +11,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 import litellm
@@ -27,6 +28,7 @@ from methodos.llm.retry import RetryPolicy
 
 __all__ = [
     "LLM_ATTEMPTS",
+    "CompletionUsage",
     "FailoverLLMClient",
     "LLMClient",
     "LiteLLMClient",
@@ -67,6 +69,50 @@ class LLMClient(Protocol):
             The assistant text.
         """
         ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CompletionUsage:
+    """Token usage a provider reported for one completion.
+
+    Attributes:
+        input_tokens: Prompt tokens, or `None` when the provider omitted usage.
+        output_tokens: Completion tokens, or `None` when the provider omitted usage.
+    """
+
+    input_tokens: int | None
+    output_tokens: int | None
+
+    @classmethod
+    def from_response(cls, response: Mapping[str, Any]) -> CompletionUsage:
+        """Read the `usage` block of a litellm (OpenAI-shaped) response.
+
+        Args:
+            response: The completion response.
+
+        Returns:
+            The reported usage; missing counts are `None`.
+        """
+        usage = response.get("usage") or {}
+        return cls(
+            input_tokens=usage.get("prompt_tokens"),
+            output_tokens=usage.get("completion_tokens"),
+        )
+
+    def cost_usd(self, prices: Mapping[str, Any] | None) -> float | None:
+        """Price the usage with a litellm model-cost entry.
+
+        Args:
+            prices: The model's entry in `litellm.model_cost`, if known.
+
+        Returns:
+            The cost in USD, or `None` when usage or prices are unknown.
+        """
+        if self.input_tokens is None or self.output_tokens is None or not prices:
+            return None
+        return self.input_tokens * float(
+            prices.get("input_cost_per_token", 0.0)
+        ) + self.output_tokens * float(prices.get("output_cost_per_token", 0.0))
 
 
 class LiteLLMClient:
@@ -160,6 +206,12 @@ class LiteLLMClient:
                 logger.warning("llm_circuit_open", model=self.model, attempt=attempt + 1)
                 raise CircuitOpenError(f"LLM provider circuit is open for model {self.model}")
             LLM_ATTEMPTS.labels(self.model, "started").inc()
+            logger.debug(
+                "llm_attempt_started",
+                model=self.model,
+                attempt=attempt + 1,
+                total_attempts=total_attempts,
+            )
             try:
                 with llm_tracer.start_as_current_span("methodos.llm.attempt") as span:
                     span.set_attribute("methodos.llm.model", self.model)
@@ -170,10 +222,6 @@ class LiteLLMClient:
                     raise LLMError(
                         f"expected str content from {self.model}, got {type(content).__name__}"
                     )
-                await self.circuit_breaker.record_success_async()
-                LLM_ATTEMPTS.labels(self.model, "succeeded").inc()
-                logger.debug("llm_attempt_succeeded", model=self.model, attempt=attempt + 1)
-                return content
             except LLMError:
                 LLM_ATTEMPTS.labels(self.model, "failed").inc()
                 raise
@@ -209,6 +257,19 @@ class LiteLLMClient:
                         delay_seconds=delay,
                     )
                     await asyncio.sleep(delay)
+            else:
+                await self.circuit_breaker.record_success_async()
+                LLM_ATTEMPTS.labels(self.model, "succeeded").inc()
+                usage = CompletionUsage.from_response(response)
+                logger.info(
+                    "llm_attempt_succeeded",
+                    model=self.model,
+                    attempt=attempt + 1,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
+                    cost_usd=usage.cost_usd(litellm.model_cost.get(self.model)),
+                )
+                return content
         assert last_exc is not None
         logger.error("llm_retries_exhausted", model=self.model, total_attempts=total_attempts)
         raise LLMError(

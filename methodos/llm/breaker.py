@@ -97,7 +97,7 @@ class InMemoryCircuitBreaker:
             return True
         if time.monotonic() - self.opened_at >= self.recovery_seconds:
             self.opened_at = None
-            logger.info("circuit_breaker_probe_allowed", backend="memory")
+            logger.info("circuit_breaker_half_opened", backend="memory")
             return True
         return False
 
@@ -214,13 +214,17 @@ class SQLiteCircuitBreaker:
                     "UPDATE circuit_breakers SET probe_until = ? WHERE key = ?",
                     (now + self.recovery_seconds, self.key),
                 )
-                logger.info("circuit_breaker_probe_allowed", backend="sqlite", key=self.key)
+                logger.info("circuit_breaker_half_opened", backend="sqlite", key=self.key)
                 allowed = True
             return allowed
 
     def record_success_blocking(self) -> None:
         """Persist a closed, reset circuit on the calling thread."""
-        with self.database.connect() as connection:
+        with self.database.transaction() as connection:
+            previous = connection.execute(
+                "SELECT failure_count, opened_at FROM circuit_breakers WHERE key = ?",
+                (self.key,),
+            ).fetchone()
             connection.execute(
                 "INSERT INTO circuit_breakers (key, failure_count, opened_at, probe_until) "
                 "VALUES (?, 0, NULL, NULL) ON CONFLICT(key) DO UPDATE SET "
@@ -228,7 +232,10 @@ class SQLiteCircuitBreaker:
                 "probe_until = excluded.probe_until",
                 (self.key,),
             )
-        logger.debug("circuit_breaker_reset", backend="sqlite", key=self.key)
+        if previous is not None and (previous[0] or previous[1] is not None):
+            logger.info(
+                "circuit_breaker_closed", backend="sqlite", key=self.key, failure_count=previous[0]
+            )
 
     def record_failure_blocking(self) -> None:
         """Run the record-failure transaction on the calling thread."""
@@ -340,20 +347,33 @@ class PostgresCircuitBreaker:
                 now + self.recovery_seconds,
                 self.key,
             )
-        logger.info("circuit_breaker_probe_allowed", backend="postgres", key=self.key)
+        logger.info("circuit_breaker_half_opened", backend="postgres", key=self.key)
         return True
 
     async def record_success_async(self) -> None:
         """Close and reset the durable circuit."""
         pool = await self.postgres.open()
-        async with pool.acquire() as connection:
+        async with pool.acquire() as connection, connection.transaction():
+            previous = await connection.fetchrow(
+                "SELECT failure_count, opened_at FROM methodos_circuit_breakers "
+                "WHERE key = $1 FOR UPDATE",
+                self.key,
+            )
             await connection.execute(
                 "INSERT INTO methodos_circuit_breakers (key, failure_count, opened_at, probe_until) "
                 "VALUES ($1, 0, NULL, NULL) ON CONFLICT (key) DO UPDATE SET "
                 "failure_count = 0, opened_at = NULL, probe_until = NULL",
                 self.key,
             )
-        logger.debug("circuit_breaker_reset", backend="postgres", key=self.key)
+        if previous is not None and (
+            previous["failure_count"] or previous["opened_at"] is not None
+        ):
+            logger.info(
+                "circuit_breaker_closed",
+                backend="postgres",
+                key=self.key,
+                failure_count=previous["failure_count"],
+            )
 
     async def record_failure_async(self) -> None:
         """Increment failures and open at the configured threshold."""
