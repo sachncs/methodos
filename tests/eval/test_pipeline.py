@@ -8,6 +8,7 @@ from typing import ClassVar
 
 import pytest
 
+from eval.hotpotqa.compare import CompareCommand
 from eval.hotpotqa.records import GitRevision, RunDirectory, RunMode, TaskIdDigest
 from eval.hotpotqa.run import HotpotQAEvaluation
 from eval.hotpotqa.tasks import HotpotQADataset
@@ -155,3 +156,39 @@ class TestFixturePipeline(EvalTestCase):
         assert len(directories) == 1
         assert RunDirectory.load(directories[0]).manifest.mode is RunMode.BASELINE
         assert llm.guidance_calls == 0
+
+    async def test_multi_seed_runs_feed_the_comparison(
+        self,
+        fixture_dataset: HotpotQADataset,
+        results_dir: Path,
+        llm: FixtureLLM,
+        stored_graph: ProceduralGraph,
+    ) -> None:
+        baseline_dirs: list[Path] = []
+        guided_dirs: list[Path] = []
+        for seed in (0, 1, 2):
+            evaluation = HotpotQAEvaluation(
+                graph_id=self.GRAPH_ID,
+                n=6,
+                seed=seed,
+                dataset=fixture_dataset,
+                results_dir=results_dir,
+                llm=llm,
+            )
+            baseline_dir, guided_dir = await evaluation.execute()
+            baseline_dirs.append(baseline_dir)
+            guided_dirs.append(guided_dir)
+        output = results_dir / "comparison"
+        report = CompareCommand(
+            baseline=tuple(baseline_dirs),
+            treatment=tuple(guided_dirs),
+            output=output,
+            resamples=1000,
+        ).execute()
+
+        em, f1 = report.metrics
+        assert em.delta == pytest.approx(4 / 6)
+        assert f1.delta == pytest.approx(1 - 2.8 / 6)
+        assert em.ci_low <= em.delta <= em.ci_high
+        assert [seed.seed for seed in report.seeds] == [0, 1, 2]
+        assert json.loads((output / "comparison.json").read_text())["task_count"] == 6
