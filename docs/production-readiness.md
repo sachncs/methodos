@@ -13,7 +13,7 @@ production-ready.
 - Module-level functions, nested functions, lambdas and underscore names are
   gone. `tests/conventions/test_code_conventions.py` requires zero violations
   repo-wide.
-- The public API and the exact list of 16 protocols are pinned by
+- The public API and the exact list of 17 protocols are pinned by
   `tests/test_public_api.py`; breaking changes are listed in
   [Compatibility](compatibility.md) without shims.
 - Golden snapshots pin the REST contract (tenancy, idempotency, rate-limit
