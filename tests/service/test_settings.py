@@ -35,6 +35,25 @@ class TestEnvironmentReader:
         with pytest.raises(ValueError, match="METHODOS_TEST_INT must be a positive integer"):
             reader.optional_positive_int("METHODOS_TEST_INT")
 
+    @pytest.mark.parametrize("value", ["ten", "1.5", "-1"])
+    def test_rejects_invalid_nonnegative_int(self, value: str) -> None:
+        reader = EnvironmentReader({"METHODOS_TEST_INT": value})
+        with pytest.raises(ValueError, match="METHODOS_TEST_INT must be a non-negative integer"):
+            reader.nonnegative_int("METHODOS_TEST_INT", 0)
+
+    @pytest.mark.parametrize("value", ["ten", "0", "-1"])
+    def test_rejects_invalid_required_positive_int(self, value: str) -> None:
+        reader = EnvironmentReader({"METHODOS_TEST_INT": value})
+        with pytest.raises(ValueError, match="METHODOS_TEST_INT must be a positive integer"):
+            reader.positive_int("METHODOS_TEST_INT", 1)
+
+    def test_integers_strip_whitespace_and_default_when_blank(self) -> None:
+        reader = EnvironmentReader({"A": "  ", "B": " 12 "})
+        assert reader.nonnegative_int("A", 3) == 3
+        assert reader.positive_int("A", 4) == 4
+        assert reader.nonnegative_int("B", 0) == 12
+        assert reader.positive_int("UNSET", 5) == 5
+
     def test_blank_values_use_defaults(self) -> None:
         reader = EnvironmentReader({"A": "  ", "B": ""})
         assert reader.optional_positive_int("A") is None
@@ -90,6 +109,13 @@ class TestServiceSettings:
         settings = ServiceSettings.from_env({"METHODOS_API_KEY": " legacy "})
         assert settings.api_keys == ("legacy",)
 
+    def test_blank_integer_variables_use_defaults(self) -> None:
+        settings = ServiceSettings.from_env(
+            {"METHODOS_RATE_LIMIT_PER_MINUTE": "", "METHODOS_MAX_BODY_BYTES": " 2048 "}
+        )
+        assert settings.rate_limit_per_minute == 0
+        assert settings.max_body_bytes == 2048
+
     def test_tenant_keys_replace_api_keys_as_credentials(self) -> None:
         settings = ServiceSettings.from_env(
             {"METHODOS_API_KEYS": "single", "METHODOS_TENANT_KEYS": "alpha:key-a, beta:key-b"}
@@ -115,8 +141,22 @@ class TestServiceSettings:
     @pytest.mark.parametrize(
         ("environ", "message"),
         [
-            ({"METHODOS_RATE_LIMIT_PER_MINUTE": "-1"}, "must be non-negative"),
-            ({"METHODOS_MAX_BODY_BYTES": "0"}, "METHODOS_MAX_BODY_BYTES must be positive"),
+            (
+                {"METHODOS_RATE_LIMIT_PER_MINUTE": "-1"},
+                "METHODOS_RATE_LIMIT_PER_MINUTE must be a non-negative integer",
+            ),
+            (
+                {"METHODOS_RATE_LIMIT_PER_MINUTE": "ten"},
+                "METHODOS_RATE_LIMIT_PER_MINUTE must be a non-negative integer",
+            ),
+            (
+                {"METHODOS_MAX_BODY_BYTES": "0"},
+                "METHODOS_MAX_BODY_BYTES must be a positive integer",
+            ),
+            (
+                {"METHODOS_MAX_BODY_BYTES": "1mb"},
+                "METHODOS_MAX_BODY_BYTES must be a positive integer",
+            ),
             ({"METHODOS_BODY_READ_TIMEOUT_SECONDS": "0"}, "must be a positive number"),
             (
                 {"METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS": "nan"},

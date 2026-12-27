@@ -57,6 +57,67 @@ class EnvironmentReader:
         """Return the non-empty stripped entries of a comma-separated variable."""
         return tuple(item.strip() for item in self.raw(name).split(",") if item.strip())
 
+    def integer(self, name: str, default: int, requirement: str) -> int:
+        """Parse an integer, naming the variable when it is malformed.
+
+        Args:
+            name: Variable name.
+            default: Value used when the variable is unset or blank.
+            requirement: What the value must be, for the error message.
+
+        Returns:
+            The value.
+
+        Raises:
+            ValueError: `"<name> must be <requirement>"` when the value is not
+                an integer.
+        """
+        raw = self.text(name)
+        if not raw:
+            return default
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be {requirement}") from exc
+
+    def nonnegative_int(self, name: str, default: int) -> int:
+        """Parse an integer that is zero or more.
+
+        Args:
+            name: Variable name.
+            default: Value used when the variable is unset or blank.
+
+        Returns:
+            The value.
+
+        Raises:
+            ValueError: When the value is not a non-negative integer.
+        """
+        requirement = "a non-negative integer"
+        value = self.integer(name, default, requirement)
+        if value < 0:
+            raise ValueError(f"{name} must be {requirement}")
+        return value
+
+    def positive_int(self, name: str, default: int) -> int:
+        """Parse an integer that is one or more.
+
+        Args:
+            name: Variable name.
+            default: Value used when the variable is unset or blank.
+
+        Returns:
+            The value.
+
+        Raises:
+            ValueError: When the value is not a positive integer.
+        """
+        requirement = "a positive integer"
+        value = self.integer(name, default, requirement)
+        if value <= 0:
+            raise ValueError(f"{name} must be {requirement}")
+        return value
+
     def optional_positive_int(self, name: str) -> int | None:
         """Parse an optional positive integer.
 
@@ -293,12 +354,8 @@ class ServiceSettings:
             credentials=credentials,
             role_keys=roles.keys(),
         )
-        rate_limit = int(reader.raw("METHODOS_RATE_LIMIT_PER_MINUTE", "0"))
-        if rate_limit < 0:
-            raise ValueError("METHODOS_RATE_LIMIT_PER_MINUTE must be non-negative")
-        max_body_bytes = int(reader.raw("METHODOS_MAX_BODY_BYTES", str(1024 * 1024)))
-        if max_body_bytes <= 0:
-            raise ValueError("METHODOS_MAX_BODY_BYTES must be positive")
+        rate_limit = reader.nonnegative_int("METHODOS_RATE_LIMIT_PER_MINUTE", 0)
+        max_body_bytes = reader.positive_int("METHODOS_MAX_BODY_BYTES", 1024 * 1024)
         body_read_timeout = reader.positive_float("METHODOS_BODY_READ_TIMEOUT_SECONDS", 10.0)
         body_read_total_timeout = reader.positive_float(
             "METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS", 30.0
