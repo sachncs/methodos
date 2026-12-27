@@ -261,7 +261,7 @@ dataclasses.
 
 | Backend | Class | Use |
 |---|---|---|
-| `sqlite` (default) | `SQLiteRepository` at `$PGRAPH_HOME/methodos.db` | One host. WAL mode, foreign keys, shared rate limits, online backup. Optional sqlite-vec index (`PGRAPH_VEC=1`). |
+| `sqlite` (default) | `SQLiteRepository` at `$PGRAPH_HOME/methodos.db` | One host. WAL mode, foreign keys, shared rate limits, online backup. Optional storage-only sqlite-vec index (`PGRAPH_VEC=1`) that host code may fill and query; methodos does not use it. |
 | `postgres` | `PostgresRepository` (`PGRAPH_POSTGRES_DSN`) | Several replicas. Pooled asyncpg connections and row locks for compare-and-swap and snapshots. |
 | `filesystem` | `FilesystemRepository` under `$PGRAPH_HOME` | Development and CI. JSON files, atomic writes, corrupt records moved to `corrupt/`. Rejected in staging and production. |
 
@@ -303,7 +303,9 @@ worker cannot finish a job that another worker has taken over.
 
 - Not a planner. The graph holds procedural knowledge, and the solver still
   chooses every action.
-- Not a vector store. Vector search is opt-in and only helps match nodes.
+- Not a vector store. `PGRAPH_VEC=1` only creates a storage-only sqlite-vec
+  index (`SQLiteRepository.vector_index`) for host code. methodos never writes
+  to or queries it: `ActionMatcher` matches an action to a node id exactly.
 - Not a prompt framework. `Ψ` and the refiner prompt are fixed, with strict
   output formats.
 - Not a tool-schema validator. The host agent owns its tools.

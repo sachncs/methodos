@@ -10,7 +10,8 @@ development uses `uv`.
 - An LLM API key (OpenAI, Anthropic, Google, or Groq) — set as `OPENAI_API_KEY`
   or the provider-specific equivalent, and choose the matching model with
   `METHODOS_LLM_MODEL` (the default, `gpt-4o-mini`, needs `OPENAI_API_KEY`)
-- Optional: `sqlite-vec` for semantic graph node matching
+- Optional: `sqlite-vec` for a storage-only vector index that host code can
+  write to and query (methodos itself does not use it; node matching is exact)
 - Optional: Postgres with `asyncpg` for horizontally scaled service deployments
 
 ## Install
@@ -21,7 +22,7 @@ needed:
 ```bash
 pip install "git+https://github.com/sachncs/methodos"                     # core (SQLite)
 pip install "methodos[postgres] @ git+https://github.com/sachncs/methodos" # pooled Postgres repository
-pip install "methodos[vec] @ git+https://github.com/sachncs/methodos"      # sqlite-vec node matching
+pip install "methodos[vec] @ git+https://github.com/sachncs/methodos"      # sqlite-vec storage-only index
 ```
 
 The `eval` extra (HotpotQA harness) and `dev` extra (test and lint tools) are
@@ -39,7 +40,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `PGRAPH_BACKEND` | `sqlite` | `sqlite`, `filesystem`, or `postgres` |
 | `PGRAPH_HOME` | `~/.methodos` | data root |
 | `PGRAPH_POSTGRES_DSN` | — | required when `PGRAPH_BACKEND=postgres` |
-| `PGRAPH_VEC` | `0` | `1` enables sqlite-vec |
+| `PGRAPH_VEC` | `0` | `1` creates a sqlite-vec table in the SQLite database and exposes it as `SQLiteRepository.vector_index`. Storage only: methodos never writes to or queries it, and graph node matching stays exact |
 | `PGRAPH_VEC_DIM` | `1536` | embedding dimension when `PGRAPH_VEC=1` |
 | `METHODOS_ENV` | `development` for source runs; `production` in the container image and Compose | `development`, `test`, `staging`, or `production`; staging/production fail closed without auth and durable persistence |
 | `METHODOS_LLM_MODEL` | `gpt-4o-mini` | LiteLLM model name the service uses for guidance, for example `anthropic/claude-sonnet-4-5` or `groq/llama-3.3-70b-versatile`; set the matching provider key below |

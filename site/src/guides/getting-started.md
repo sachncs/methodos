@@ -26,7 +26,8 @@ pip install "git+https://github.com/sachncs/methodos"
 ```
 
 Extras add optional backends to the SQLite-based core: `postgres` (asyncpg,
-for several service replicas), `vec` (sqlite-vec, vector node matching) and
+for several service replicas), `vec` (sqlite-vec, a storage-only vector index that methodos itself does not
+use) and
 `eval` (datasets, pandas and tiktoken for the HotpotQA harness, which runs
 from a source checkout).
 
