@@ -29,7 +29,8 @@ production-ready.
   cycle repair, full rejection memory, fractional scores, one `L_max`), with
   an opt-in `PairedBootstrapGate` measured by `scripts/gate_simulation.py`.
 - The HotpotQA harness writes run manifests and per-task results and compares
-  seeds with paired bootstrap intervals; no local results are published yet
+  seeds with paired bootstrap intervals. One local run (qwen2.5:3b, live
+  Wikipedia, unevolved example graph) is recorded; no paper-scale run yet
   (see [Evaluation](evaluation.md)).
 - Documentation is generated or checked against the code: `docs/api.md` is
   generated from docstrings with griffe.

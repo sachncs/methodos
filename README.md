@@ -174,8 +174,11 @@ has diagrams of the layering, Algorithm 1 and the request path.
 
 ## Evaluation status
 
-This repository has not published HotpotQA results yet; no EM or F1 number in
-this README or in `docs/` is a methodos measurement. The paper reports, for
+One local small-model run is recorded in
+[docs/evaluation.md](docs/evaluation.md): `qwen2.5:3b` with live Wikipedia
+search and an unevolved example graph, 100 tasks × 3 seeds. In that run the
+guidance lowered F1 (0.242 to 0.161). It is a harness check, not a
+replication, and no paper-scale run has been done. The paper reports, for
 HotpotQA (arXiv 2609.09153, Table 2), 66.30 EM and 78.79 F1 for "Mode 5:
 Scratch + Online Evolution" against 58.8 EM and 71.21 F1 for the "Unguided
 Baseline (w/o PG)". These

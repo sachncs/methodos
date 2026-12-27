@@ -8,12 +8,44 @@ needs the `eval` extra. This page covers:
 - how to reproduce a run;
 - what each run writes to disk.
 
-## Status: no local results yet
+## Status: one local small-model run, no paper-scale run yet
 
-**This repository has not published any HotpotQA results.** No LLM API key
-was available when the harness was built, so the real run has not happened
-yet. Until results appear under `eval/results/`, no EM or F1 number on this
-site, in the README or in these docs comes from this code.
+One real run has been done on this code (2026-12-27, commit `c1a5b4c`). It is
+a harness and integration check, **not** a replication of the paper:
+
+- **Model:** `ollama/qwen2.5:3b`, a 3B model served locally by Ollama, for
+  both the solver and the guidance. The paper uses far larger models.
+- **Retriever:** the live Wikipedia search API (the `WikipediaSearch` class
+  under "Plugging in a real search backend" below), not the HotpotQA
+  distractor paragraphs.
+- **Graph:** `site/src/data/example-graph.json`, a hand-written 7-node
+  multi-hop procedure at revision 0. It was never evolved on HotpotQA, so
+  this is not the paper's "Scratch + Online Evolution" mode.
+- **Tasks:** 100 tasks from `hotpot_qa/distractor/validation`
+  (`task_ids_sha256` `e047cdbd…`), seeds 0–2, temperature 0, at most 4 solver
+  steps, guidance from 2 hops.
+
+| Metric | Baseline | Graph-guided | Delta | Paired bootstrap 95% CI |
+|---|---|---|---|---|
+| EM | 0.1633 | 0.1067 | -0.0567 | [-0.1233, +0.0100] |
+| F1 | 0.2420 | 0.1609 | -0.0812 | [-0.1527, -0.0102] |
+
+Per seed (EM / F1): baseline 0.17/0.256, 0.16/0.232, 0.16/0.238;
+graph-guided 0.10/0.168, 0.10/0.149, 0.12/0.166.
+
+With this graph the guidance **hurts** F1. Most of the gap is unanswered
+questions: in seed 0, 29 guided answers were empty against 8 for the
+baseline. The hand-written procedure (decompose, search, look up, refine,
+verify, answer) needs more steps than the 4-step limit allows, so the solver
+runs out of steps before it answers. The paper's gains come from graphs
+evolved on the task, and this run did not evolve one.
+
+This run also exposed a scoring bug, now fixed. Models added an explanation
+after `Answer:`, which made correct answers score EM 0. The parser now keeps
+only the first line after the marker.
+
+No EM or F1 number on the product site comes from this code. A paper-scale
+run with an evolved graph and a frontier model has not been done.
 
 The pipeline itself is tested end to end:
 
@@ -209,13 +241,43 @@ import asyncio
 from eval.hotpotqa.run import HotpotQAEvaluation
 
 
+import httpx
+
+
 class WikipediaSearch:
+    """Top-3 Wikipedia hits plus the lead extract of the best one."""
+
+    ENDPOINT = "https://en.wikipedia.org/w/api.php"
+
+    def __init__(self) -> None:
+        self.client = httpx.AsyncClient(
+            headers={"User-Agent": "methodos-eval/0.2 (benchmark harness)"}, timeout=20.0
+        )
+
     async def __call__(self, query: str) -> str:
-        return "..."  # call your retriever here
+        found = await self.client.get(
+            self.ENDPOINT,
+            params={"action": "query", "list": "search", "srsearch": query,
+                    "srlimit": 3, "format": "json"},
+        )
+        hits = found.json()["query"]["search"]
+        if not hits:
+            return f"(no results for: {query})"
+        page = await self.client.get(
+            self.ENDPOINT,
+            params={"action": "query", "prop": "extracts", "exintro": 1,
+                    "explaintext": 1, "titles": hits[0]["title"], "format": "json"},
+        )
+        extract = next(iter(page.json()["query"]["pages"].values())).get("extract", "")
+        titles = ", ".join(hit["title"] for hit in hits)
+        return f"Top results: {titles}\n{hits[0]['title']}: {extract[:1200]}"
 
 
 asyncio.run(
-    HotpotQAEvaluation(graph_id="my-graph", n=200, seed=0, search=WikipediaSearch()).execute()
+    HotpotQAEvaluation(
+        graph_id="my-graph", n=100, seed=0, model="ollama/qwen2.5:3b",
+        search=WikipediaSearch(),
+    ).execute()
 )
 ```
 
