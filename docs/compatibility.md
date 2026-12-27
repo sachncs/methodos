@@ -26,10 +26,20 @@ What is pinned by tests, so a change to it is always deliberate:
 ## Upgrading from 0.1.0 to 0.2.0
 
 0.2.0 reorganises the package into subpackages and replaces module-level
-functions with classes. The REST API, the CLI commands and the stored data
-stay compatible: no data migration is needed, and the only schema change is
-that `Attribute.condition` now accepts `null`. Python code that imported
-anything other than the top-level `methodos` names needs the changes below.
+functions with classes. Stored graphs need no data migration. Python code
+that imported anything other than the top-level `methodos` names needs the
+changes below.
+
+### Schema changes
+
+- **Breaking:** `EditDeleteEdge` no longer has a `relation` field. In 0.1.0
+  it was required; in 0.2.0 the model still forbids unknown fields, so a
+  `delete_edge` edit that carries `relation` (for example
+  `{"kind": "delete_edge", "src": "a", "dst": "b", "relation": "leads_to"}`)
+  now fails validation. Drop the field: the edit removes every edge from
+  `src` to `dst`, whatever its relation.
+- `Attribute.condition` now accepts `null` for an unconditional transition.
+  Graphs written by 0.1.0 still load unchanged.
 
 ### Modules moved
 

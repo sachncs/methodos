@@ -51,6 +51,9 @@ upgrade table.
   key-value context (for example `sqlite_backup_created`), so log-based
   alerts on the old sentences must change.
 - **`aiosqlite` dropped.** SQLite runs through `sqlite3` in worker threads.
+- **`EditDeleteEdge.relation` removed.** The field was required in 0.1.0. The
+  edit models still forbid unknown fields, so a `delete_edge` edit that
+  carries `relation` is now rejected; drop the field.
 
 ### Algorithm 1, closer to the paper
 
@@ -60,8 +63,9 @@ upgrade table.
   the candidate.
 - `EditDeleteEdge` deletes every edge between its endpoints, and deletions are
   applied before additions.
-- `Attribute.condition` may be `null` for unconditional transitions (the only
-  REST schema change).
+- `Attribute.condition` may be `null` for unconditional transitions. Together
+  with the removal of `EditDeleteEdge.relation` (see Breaking changes), this
+  is one of two schema changes.
 - Fractional task scores in `[0, 1]` through a `TaskScorer`.
 - The rejection memory stores full edits with the validation score or the
   structural diagnostics.
