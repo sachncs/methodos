@@ -88,6 +88,15 @@ class TestStorageSettings:
         assert settings.vector_dim is None
         assert StorageSettings.from_env({"PGRAPH_VEC_DIM": "bad"}).vector_dim is None
 
+    @pytest.mark.parametrize("raw", ["bad", "0", "-4", "1.5"])
+    def test_invalid_vector_dim_names_the_variable(self, raw: str) -> None:
+        with pytest.raises(ValueError, match="PGRAPH_VEC_DIM must be a positive integer"):
+            StorageSettings.from_env({"PGRAPH_VEC": "1", "PGRAPH_VEC_DIM": raw})
+
+    def test_blank_vector_dim_uses_the_default_and_flag_tolerates_padding(self) -> None:
+        settings = StorageSettings.from_env({"PGRAPH_VEC": " 1 ", "PGRAPH_VEC_DIM": "  "})
+        assert settings.vector_dim == StorageSettings.DEFAULT_VECTOR_DIM
+
     def test_sqlite_vector_index_is_opened_when_enabled(self, tmp_path: Path) -> None:
         if not SQLITE_VEC.available():
             pytest.skip("sqlite-vec is not installed")

@@ -65,14 +65,14 @@ class StorageSettings:
             The settings; nothing is validated until `open()`.
 
         Raises:
-            ValueError: If SQLite vector search is enabled with a non-integer
-                `PGRAPH_VEC_DIM`.
+            ValueError: If SQLite vector search is enabled and `PGRAPH_VEC_DIM`
+                is not a positive integer.
         """
         env = os.environ if environ is None else environ
         backend = env.get("PGRAPH_BACKEND", "sqlite").lower()
         vector_dim: int | None = None
-        if backend == "sqlite" and env.get("PGRAPH_VEC") == "1":
-            vector_dim = int(env.get("PGRAPH_VEC_DIM", str(cls.DEFAULT_VECTOR_DIM)))
+        if backend == "sqlite" and env.get("PGRAPH_VEC", "").strip() == "1":
+            vector_dim = cls.vector_dimension(env.get("PGRAPH_VEC_DIM", ""))
         return cls(
             backend=backend,
             home=Path(env.get("PGRAPH_HOME", str(Path.home() / ".methodos"))).expanduser(),
@@ -91,6 +91,31 @@ class StorageSettings:
             "sqlite": self.open_sqlite,
             "postgres": self.open_postgres,
         }
+
+    @classmethod
+    def vector_dimension(cls, raw: str) -> int:
+        """Parse `PGRAPH_VEC_DIM`, using the default when it is blank.
+
+        Args:
+            raw: The variable's value, possibly blank or padded.
+
+        Returns:
+            The embedding dimension.
+
+        Raises:
+            ValueError: If the value is not a positive integer; the message
+                names the variable.
+        """
+        text = raw.strip()
+        if not text:
+            return cls.DEFAULT_VECTOR_DIM
+        try:
+            dimension = int(text)
+        except ValueError as exc:
+            raise ValueError(f"PGRAPH_VEC_DIM must be a positive integer, got {raw!r}") from exc
+        if dimension <= 0:
+            raise ValueError(f"PGRAPH_VEC_DIM must be a positive integer, got {raw!r}")
+        return dimension
 
     def open(self) -> Repository:
         """Create the data root and construct the configured repository.

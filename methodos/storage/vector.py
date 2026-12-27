@@ -4,6 +4,10 @@
 - `SilentVectorIndex`: the default index; stores nothing and finds nothing.
 - `SqliteVecIndex`: cosine search in a sqlite-vec `vec0` table, enabled with
   `PGRAPH_VEC=1` and sharing the SQLite repository's database file.
+
+`methodos` itself never writes to or queries the index: node matching is exact
+(`ActionMatcher`). The index is a storage capability for hosts that embed node
+descriptions themselves.
 """
 
 from __future__ import annotations
