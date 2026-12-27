@@ -332,7 +332,8 @@ class ServiceSettings:
 
         Raises:
             ValueError: When a pair is malformed, a key is empty, a tenant id
-                is invalid or repeated.
+                is invalid or repeated, or two tenants share a key (requests
+                would silently resolve to the first tenant).
         """
         tenant_keys: dict[str, str] = {}
         if not raw:
@@ -350,6 +351,12 @@ class ServiceSettings:
                 raise ValueError("METHODOS_TENANT_KEYS cannot contain empty keys")
             if tenant_id in tenant_keys:
                 raise ValueError(f"duplicate tenant id: {tenant_id}")
+            owner = next((other for other, key in tenant_keys.items() if key == tenant_key), None)
+            if owner is not None:
+                raise ValueError(
+                    f"METHODOS_TENANT_KEYS: key of tenant {tenant_id} is already assigned "
+                    f"to tenant {owner}"
+                )
             tenant_keys[tenant_id] = tenant_key
         return tenant_keys
 

@@ -48,7 +48,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `METHODOS_API_KEY` | — | optional API key for non-public REST endpoints |
 | `METHODOS_API_KEYS` | — | comma-separated overlapping keys for zero-downtime key rotation; takes precedence over `METHODOS_API_KEY` |
 | `METHODOS_API_KEY_ROLES` | — | comma-separated `key=reader|writer|operator` assignments; required for every key in staging/production |
-| `METHODOS_TENANT_KEYS` | — | optional comma-separated `tenant:key` pairs; enables tenant isolation |
+| `METHODOS_TENANT_KEYS` | — | optional comma-separated `tenant:key` pairs; enables tenant isolation. Tenant ids and keys must each be unique |
 | `METHODOS_TENANT_ID` | `default` | single-tenant identity when tenant keys are not configured |
 | `METHODOS_RATE_LIMIT_PER_MINUTE` | `0` | requests per minute per client address (checked before authentication) and per authenticated API key; Postgres and SQLite use shared windows, filesystem remains per-process; `0` disables it. Behind a reverse proxy, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` so the client address is the caller's |
 | `METHODOS_MAX_BODY_BYTES` | `1048576` | maximum streamed HTTP request body size; oversized requests return `413` |

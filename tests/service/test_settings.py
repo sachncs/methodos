@@ -104,6 +104,7 @@ class TestServiceSettings:
             ("alpha:key,", "comma-separated tenant:key pairs"),
             ("alpha: ", "cannot contain empty keys"),
             ("alpha:a,alpha:b", "duplicate tenant id: alpha"),
+            ("alpha:same,beta:same", "key of tenant beta is already assigned to tenant alpha"),
             ("bad tenant:key", "tenant identifier pattern"),
         ],
     )
