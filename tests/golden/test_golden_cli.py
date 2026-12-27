@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 import pytest
+import typer.rich_utils
 from syrupy.assertion import SnapshotAssertion
 from typer.testing import CliRunner
 
@@ -16,7 +18,13 @@ from tests.support.base import MethodosTestCase
 
 
 class GoldenCliRunner:
-    """Runs CLI commands in a fixed terminal environment and normalizes output."""
+    """Runs CLI commands in a fixed terminal environment and normalizes output.
+
+    Typer reads `GITHUB_ACTIONS`, `FORCE_COLOR`, `PY_COLORS` and `TERMINAL_WIDTH`
+    once at import time. On CI they force a terminal, which Rich then sizes at 80
+    columns because `TERM` is `dumb`. The runner pins those module settings so
+    snapshots render identically on every machine.
+    """
 
     ENVIRONMENT: ClassVar[dict[str, str]] = {"COLUMNS": "100", "NO_COLOR": "1", "TERM": "dumb"}
 
@@ -33,7 +41,11 @@ class GoldenCliRunner:
 
     def run(self, *arguments: str) -> dict[str, object]:
         """Invoke the CLI and return the normalized exit code and output."""
-        result = self.runner.invoke(cli, list(arguments), env=self.environment)
+        with (
+            mock.patch.object(typer.rich_utils, "FORCE_TERMINAL", False),
+            mock.patch.object(typer.rich_utils, "MAX_WIDTH", None),
+        ):
+            result = self.runner.invoke(cli, list(arguments), env=self.environment)
         return {
             "args": self.normalizer.text(" ".join(arguments)),
             "exit_code": result.exit_code,
