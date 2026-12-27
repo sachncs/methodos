@@ -67,6 +67,9 @@ class LLMClient(Protocol):
 
         Returns:
             The assistant text.
+
+        Raises:
+            LLMError: If the backend cannot produce a completion.
         """
         ...
 

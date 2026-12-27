@@ -49,7 +49,14 @@ class ScopedBudgetFactory:
 
     @staticmethod
     def key(scope: str) -> str:
-        """Return the budget identity of `scope`."""
+        """Return the budget identity of `scope`.
+
+        Args:
+            scope: Budget scope, such as `tenant:graph`.
+
+        Returns:
+            The durable budget key.
+        """
         return f"llm:{scope}"
 
     def __call__(self, scope: str) -> TokenBudget:

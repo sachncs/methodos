@@ -48,6 +48,7 @@ class TokenBudget(Protocol):
 
         Raises:
             BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         ...
 
@@ -254,6 +255,7 @@ class InMemoryTokenBudget:
 
         Raises:
             BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         input_tokens = self.limits.input_tokens(
             system=system, user=user, output_tokens=output_tokens
@@ -299,6 +301,10 @@ class InMemoryTokenBudget:
 
         Returns:
             The estimated input tokens.
+
+        Raises:
+            BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         return self.reserve(system=system, user=user, output_tokens=output_tokens)
 
@@ -382,6 +388,7 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
 
         Raises:
             BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         input_tokens = self.limits.input_tokens(
             system=system, user=user, output_tokens=output_tokens
@@ -444,6 +451,10 @@ class SQLiteTokenBudget(InMemoryTokenBudget):
 
         Returns:
             The estimated input tokens.
+
+        Raises:
+            BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         return await asyncio.to_thread(
             self.reserve,
@@ -563,6 +574,7 @@ class PostgresTokenBudget:
 
         Raises:
             BudgetExceededError: If the request would exceed a limit.
+            ValueError: If `output_tokens` is not positive.
         """
         input_tokens = self.limits.input_tokens(
             system=system, user=user, output_tokens=output_tokens
@@ -657,7 +669,7 @@ class ScopedTokenBudget:
         return self.budgets[scope]
 
     async def reserve_async(self, *, system: str, user: str, output_tokens: int) -> int:
-        """Reject an unscoped reservation.
+        """Reject an unscoped reservation; reserve through :meth:`budget_for`.
 
         Args:
             system: System prompt text.
@@ -665,7 +677,11 @@ class ScopedTokenBudget:
             output_tokens: Maximum output tokens for the request.
 
         Returns:
-            Never returns.
+            Never returns; the call always raises.
+
+        Raises:
+            BudgetExceededError: Always, because a scoped budget needs an
+                explicit scope.
         """
         return await self.budget_for(None).reserve_async(
             system=system, user=user, output_tokens=output_tokens
