@@ -74,9 +74,12 @@
     }),
     dict({
       'args': 'verify-backup <tmp>/corrupt.db',
-      'exception': 'DatabaseError',
+      'exception': 'SystemExit',
       'exit_code': 1,
-      'output': '',
+      'output': '''
+        error: file is not a database
+  
+      ''',
     }),
     dict({
       'args': 'restore-backup <tmp>/backup.db <tmp>/restored/methodos.db',
@@ -92,9 +95,12 @@
     }),
     dict({
       'args': 'restore-backup <tmp>/backup.db <tmp>/restored/methodos.db',
-      'exception': 'FileExistsError',
+      'exception': 'SystemExit',
       'exit_code': 1,
-      'output': '',
+      'output': '''
+        error: restore destination already exists: <tmp>/restored/methodos.db
+  
+      ''',
     }),
     dict({
       'args': 'inspect --graph-id kept',
@@ -164,9 +170,12 @@
     }),
     dict({
       'args': 'inspect --graph-id missing',
-      'exception': 'FileNotFoundError',
+      'exception': 'SystemExit',
       'exit_code': 1,
-      'output': '',
+      'output': '''
+        error: graph 'missing' not found at <tmp>/graphs/missing/graph.json
+  
+      ''',
     }),
     dict({
       'args': 'replay --graph-id imported',
@@ -244,9 +253,12 @@
     }),
     dict({
       'args': 'inspect --graph-id missing',
-      'exception': 'FileNotFoundError',
+      'exception': 'SystemExit',
       'exit_code': 1,
-      'output': '',
+      'output': '''
+        error: graph 'missing' not found
+  
+      ''',
     }),
     dict({
       'args': 'replay --graph-id imported',

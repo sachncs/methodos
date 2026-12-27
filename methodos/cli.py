@@ -12,15 +12,20 @@ Subcommands:
 
 `MethodosCli` registers its bound methods as Typer commands; the console
 script `methodos` runs `methodos.cli:cli`. Async work runs through
-`asyncio.run(...)` and logging is configured once in the root callback.
+`MethodosCli.execute`, which turns expected failures (missing graphs,
+unreadable or invalid files, bad settings, corrupt backups) into a one-line
+`error: ...` on standard error and exit code 1. Logging is configured once in
+the root callback.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+from collections.abc import Coroutine
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, ClassVar
 
 import structlog
 import typer
@@ -30,6 +35,7 @@ from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
 from methodos.storage import (
     BackupStore,
+    CorruptRecordError,
     GraphAlreadyExistsError,
     Repository,
     StorageSettings,
@@ -46,7 +52,18 @@ class MethodosCli:
 
     Attributes:
         typer: The Typer application with every command registered.
+        EXPECTED_ERRORS: Failures caused by input or environment, reported as
+            one line instead of a traceback. `ValueError` covers malformed
+            JSON, graph validation and settings errors; `OSError` covers
+            missing or existing files.
     """
+
+    EXPECTED_ERRORS: ClassVar[tuple[type[Exception], ...]] = (
+        OSError,
+        ValueError,
+        sqlite3.DatabaseError,
+        CorruptRecordError,
+    )
 
     def __init__(self) -> None:
         """Create the Typer application and register the commands."""
@@ -65,6 +82,28 @@ class MethodosCli:
         self.typer.command("restore-backup")(self.restore_backup)
         self.typer.command()(self.evolve)
         self.typer.command()(self.eval)
+
+    @classmethod
+    def execute[T](cls, work: Coroutine[object, object, T]) -> T:
+        """Run `work`, reporting expected failures without a traceback.
+
+        Args:
+            work: The command's coroutine.
+
+        Returns:
+            The coroutine's result.
+
+        Raises:
+            typer.Exit: With code 1 after printing `error: <message>` to
+                standard error, when `work` raises one of `EXPECTED_ERRORS`.
+        """
+        try:
+            return asyncio.run(work)
+        except cls.EXPECTED_ERRORS as exc:
+            logger.debug("cli_command_failed", error_type=type(exc).__name__)
+            message = " ".join(str(exc).split()) or type(exc).__name__
+            typer.echo(f"error: {message}", err=True)
+            raise typer.Exit(code=1) from exc
 
     @staticmethod
     def repository() -> Repository:
@@ -114,7 +153,7 @@ class MethodosCli:
     ) -> None:
         """Create a new empty graph (or import one from JSON)."""
         try:
-            asyncio.run(self.create_graph(graph_id, from_path, force=force))
+            self.execute(self.create_graph(graph_id, from_path, force=force))
         except GraphAlreadyExistsError as exc:
             typer.echo(f"graph {graph_id!r} already exists; pass --force to replace it", err=True)
             raise typer.Exit(code=1) from exc
@@ -154,7 +193,7 @@ class MethodosCli:
         graph_id: Annotated[str, typer.Option(help="Graph identifier to inspect.")] = "default",
     ) -> None:
         """Print a graph summary."""
-        asyncio.run(self.print_summary(graph_id))
+        self.execute(self.print_summary(graph_id))
 
     async def print_summary(self, graph_id: str) -> None:
         """Print the summary of graph `graph_id`.
@@ -189,7 +228,7 @@ class MethodosCli:
         limit: Annotated[int, typer.Option(min=1, help="Maximum trajectories to print.")] = 10,
     ) -> None:
         """Print recent trajectories from the trajectory log."""
-        asyncio.run(self.print_trajectories(graph_id, split, limit))
+        self.execute(self.print_trajectories(graph_id, split, limit))
 
     async def print_trajectories(self, graph_id: str, split: str, limit: int) -> None:
         """Print up to `limit` trajectories of `graph_id` in `split`.
@@ -216,7 +255,7 @@ class MethodosCli:
         destination: Annotated[Path, typer.Argument(help="Destination SQLite backup path.")],
     ) -> None:
         """Create an integrity-checked backup of the configured SQLite database."""
-        asyncio.run(self.create_backup(destination))
+        self.execute(self.create_backup(destination))
 
     async def create_backup(self, destination: Path) -> None:
         """Back up the configured database to `destination`.
@@ -233,7 +272,7 @@ class MethodosCli:
         source: Annotated[Path, typer.Argument(help="SQLite backup path to verify.")],
     ) -> None:
         """Verify a SQLite backup's integrity and schema before restore."""
-        asyncio.run(self.check_backup(source))
+        self.execute(self.check_backup(source))
 
     async def check_backup(self, source: Path) -> None:
         """Verify the backup at `source`.
@@ -251,7 +290,7 @@ class MethodosCli:
         destination: Annotated[Path, typer.Argument(help="New SQLite database path to create.")],
     ) -> None:
         """Restore a verified SQLite backup without overwriting a destination."""
-        asyncio.run(self.restore(source, destination))
+        self.execute(self.restore(source, destination))
 
     async def restore(self, source: Path, destination: Path) -> None:
         """Restore the backup at `source` into a new database at `destination`.
@@ -304,7 +343,7 @@ class MethodosCli:
                 "Both task files must contain at least one non-empty JSONL record.", err=True
             )
             raise typer.Exit(code=2)
-        asyncio.run(
+        self.execute(
             self.describe_evolution(
                 graph_id,
                 k_rounds=k_rounds,
@@ -401,7 +440,7 @@ class MethodosCli:
             raise typer.Exit(code=2) from exc
         logger.debug("cli_eval_started", benchmark=benchmark, graph_id=graph_id, n=n, seed=seed)
         evaluation = HotpotQAEvaluation(graph_id=graph_id, n=n, seed=seed, model=model)
-        asyncio.run(evaluation.execute())
+        self.execute(evaluation.execute())
 
 
 cli = MethodosCli().typer

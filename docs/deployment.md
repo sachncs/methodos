@@ -74,6 +74,10 @@ methodos replay --graph-id my-graph   # print recent trajectories
 methodos backup /secure/backups/methodos.db
 ```
 
+Expected failures (a missing graph, an unreadable or invalid file, a bad
+`PGRAPH_*` setting, a corrupt backup) print one `error: ...` line on standard
+error and exit with code 1; usage errors exit with code 2.
+
 `methodos eval --benchmark hotpotqa --n 200` runs the HotpotQA harness from a
 source checkout with the `eval` extra; see [Evaluation](evaluation.md).
 

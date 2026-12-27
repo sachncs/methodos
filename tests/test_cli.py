@@ -219,7 +219,59 @@ class TestInspectCommand(CliTestCase):
             ["inspect", "--graph-id", "nope"],
             env={"PGRAPH_HOME": os.environ["PGRAPH_HOME"], "PGRAPH_BACKEND": "filesystem"},
         )
-        assert result.exit_code != 0
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert result.stderr.startswith("error: graph 'nope' not found")
+        assert len(result.stderr.strip().splitlines()) == 1
+
+
+class TestExpectedErrors(CliTestCase):
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            ("{not json", "error: Expecting property name"),
+            ('{"nodes": 3}', "error: 2 validation errors for ProceduralGraph id Field required"),
+        ],
+    )
+    def test_invalid_import_file_prints_one_line(
+        self, runner: CliRunner, tmp_path: Path, content: str, message: str
+    ) -> None:
+        source = tmp_path / "graph.json"
+        source.write_text(content)
+        result = runner.invoke(
+            cli,
+            ["init", "--graph-id", "x", "--from-path", str(source)],
+            env={"PGRAPH_HOME": str(tmp_path), "PGRAPH_BACKEND": "filesystem"},
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert result.stderr.startswith(message)
+        assert "Traceback" not in result.output
+
+    def test_corrupt_backup_prints_one_line(self, runner: CliRunner, tmp_path: Path) -> None:
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a database")
+        result = runner.invoke(
+            cli,
+            ["verify-backup", str(corrupt)],
+            env={"PGRAPH_HOME": str(tmp_path), "PGRAPH_BACKEND": "sqlite"},
+        )
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert result.stderr.startswith("error: ")
+        assert len(result.stderr.strip().splitlines()) == 1
+
+    def test_invalid_storage_settings_print_one_line(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        result = runner.invoke(
+            cli,
+            ["inspect", "--graph-id", "x"],
+            env={"PGRAPH_HOME": str(tmp_path), "PGRAPH_BACKEND": "nosuch"},
+        )
+        assert result.exit_code == 1
+        assert result.stderr.startswith("error: ")
+        assert "PGRAPH_BACKEND" in result.stderr
 
 
 # ----------------------------------------------------------------------------
