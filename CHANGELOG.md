@@ -176,6 +176,11 @@ Storage and jobs:
 - Worker shutdown requeues the in-flight job (or fails it at `max_attempts`)
   instead of marking it `cancelled`, and a job claimed during cancellation is
   released.
+- Creating a rate-limit bucket for a new key deletes every bucket whose
+  window has ended, so `rate_limits` / `methodos_rate_limits` stay bounded.
+- `PGRAPH_VEC_DIM` must be a positive integer; a malformed or non-positive
+  value raises an error that names the variable, and a blank value uses the
+  default of 1536.
 
 Algorithm and domain:
 
