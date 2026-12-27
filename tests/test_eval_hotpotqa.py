@@ -61,6 +61,40 @@ class CannedLLM:
         pass
 
 
+class ScriptedRepliesLLM:
+    """`LLMClient` double that returns scripted replies in order and keeps the prompts."""
+
+    def __init__(self, *replies: str) -> None:
+        self.replies = list(replies)
+        self.prompts: list[str] = []
+
+    async def complete(
+        self,
+        *,
+        system: str,
+        user: str,
+        json_schema: type[BaseModel] | None = None,
+        temperature: float = 0.0,
+        budget_scope: str | None = None,
+    ) -> str:
+        self.prompts.append(user)
+        return self.replies.pop(0)
+
+    async def close(self) -> None:
+        pass
+
+
+class RecordingSearch:
+    """Search backend that records every query and returns a fixed passage."""
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    async def __call__(self, query: str) -> str:
+        self.queries.append(query)
+        return f"passage about {query}"
+
+
 class TestNormalize:
     def test_lowercase_and_strip_whitespace(self) -> None:
         assert AnswerScorer.normalize("  Hello   World  ") == "hello world"
@@ -254,6 +288,37 @@ class TestHotpotQAEvaluation(MethodosTestCase):
         )
         assert result.predicted_answer == "yes"
         assert result.em == 1.0
+
+    async def test_run_one_searches_and_shows_observations_to_the_solver(self) -> None:
+        llm = ScriptedRepliesLLM(
+            "Thought: I need the capital.\nSearch: capital of France",
+            "Thought: the passage names it.\nAnswer: Paris",
+        )
+        search = RecordingSearch()
+        result = await HotpotQAEvaluation.run_one(
+            question="Capital of France?",
+            task_id="1",
+            expected="Paris",
+            agents=EvaluationAgents(llm=llm, search=search),
+            graph=None,
+        )
+        assert search.queries == ["capital of France"]
+        assert "passage about capital of France" not in llm.prompts[0]
+        assert "Search: capital of France" in llm.prompts[1]
+        assert "Observation: passage about capital of France" in llm.prompts[1]
+        assert llm.prompts[1].rstrip().endswith("Question: Capital of France?")
+        assert result.predicted_answer == "Paris"
+
+    async def test_run_one_searches_the_whole_reply_without_a_marker(self) -> None:
+        search = RecordingSearch()
+        await HotpotQAEvaluation.run_one(
+            question="Capital of France?",
+            task_id="1",
+            expected="Paris",
+            agents=EvaluationAgents(llm=CannedLLM("France"), search=search),
+            graph=None,
+        )
+        assert search.queries == ["France"] * 4
 
     async def test_run_one_gives_up_after_max_steps(self) -> None:
         llm = CannedLLM("search France")

@@ -1,8 +1,10 @@
 """HotpotQA ReAct-style solver.
 
 Minimal implementation: calls an LLM to produce a thought/action/answer
-sequence. The host wires the actual search backend via the `search`
-callback. methodos guidance is injected through `state.context`.
+sequence. A reply that ends in `Search: <query>` (or has no `Answer:`
+marker) is run through the `search` callback, and the observation is shown
+to the model on the next step. methodos guidance is injected through
+`state.context`.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ logger = structlog.get_logger(__name__)
 
 
 REACT_PROMPT: str = """\
-You are an agent answering multi-hop questions. Use the search tool to find \
-information. End your response with "Answer: <answer>" when you have the final \
-answer.
+You are an agent answering multi-hop questions. To look something up, end your \
+response with "Search: <query>"; the result comes back as an observation. End \
+your response with "Answer: <answer>" when you have the final answer.
 
 {context}
+
+{trajectory}
 
 Question: {query}
 """
@@ -33,22 +37,26 @@ Question: {query}
 
 @dataclass(frozen=True, slots=True)
 class ReactReply:
-    """One solver reply, split into its final answer if it has one.
+    """One solver reply, split into a final answer or a search query.
 
     Attributes:
         answer: Text after the last case-insensitive `Answer:` marker, or
             `None` when the reply has no such marker.
+        query: Text after the last case-insensitive `Search:` marker, or the
+            whole stripped reply when it has none.
     """
 
     answer: str | None
+    query: str
 
     ANSWER_MARKER: ClassVar[re.Pattern[str]] = re.compile(r"answer:", re.IGNORECASE)
+    SEARCH_MARKER: ClassVar[re.Pattern[str]] = re.compile(r"search:", re.IGNORECASE)
 
     @classmethod
     def parse(cls, text: str) -> ReactReply:
         """Parse one solver reply.
 
-        Colons in the reasoning before the marker are ignored, because only
+        Colons in the reasoning before a marker are ignored, because only
         the text after the last marker is taken.
 
         Args:
@@ -57,10 +65,9 @@ class ReactReply:
         Returns:
             The parsed reply.
         """
-        parts = cls.ANSWER_MARKER.split(text)
-        if len(parts) == 1:
-            return cls(answer=None)
-        return cls(answer=parts[-1].strip())
+        answers = cls.ANSWER_MARKER.split(text)
+        answer = answers[-1].strip() if len(answers) > 1 else None
+        return cls(answer=answer, query=cls.SEARCH_MARKER.split(text)[-1].strip())
 
 
 class HotpotQASolver:
@@ -93,13 +100,42 @@ class HotpotQASolver:
     async def step(self, state: AgentState) -> str:
         """Produce one ReAct step as a string action.
 
-        The action is one of: a search query (then the caller is expected
-        to provide an observation in the next iteration), or an ANSWER line.
+        The action ends in either a search query (the caller runs it through
+        `search` and passes the observation back in `state.trajectory`) or an
+        `Answer:` line.
+
+        Args:
+            state: Query, earlier `(action, observation)` steps and guidance.
+
+        Returns:
+            The stripped model reply.
         """
-        prompt = REACT_PROMPT.format(context=state.context, query=state.query)
+        prompt = REACT_PROMPT.format(
+            context=state.context,
+            trajectory=self.render_trajectory(state.trajectory),
+            query=state.query,
+        )
         response = await self.llm.complete(system="", user=prompt, temperature=0.0)
         logger.debug("hotpotqa_solver_response", response=response[:200])
         return response.strip()
+
+    @staticmethod
+    def render_trajectory(trajectory: tuple[tuple[str, str], ...]) -> str:
+        """Render earlier steps for the prompt.
+
+        Args:
+            trajectory: `(action, observation)` pairs, oldest first.
+
+        Returns:
+            One `Action:`/`Observation:` block per step, or an empty string
+            when there are no earlier steps.
+        """
+        if not trajectory:
+            return ""
+        steps = [
+            f"Action: {action}\nObservation: {observation}" for action, observation in trajectory
+        ]
+        return "Previous steps:\n" + "\n\n".join(steps)
 
 
 class EchoSearch:

@@ -65,6 +65,18 @@ environment: `PGRAPH_BACKEND` (`sqlite` by default, `filesystem` or
 `PGRAPH_POSTGRES_DSN`. Without `--graph-id`, or if the graph is missing, only
 the baseline arm runs.
 
+Each question runs as a short ReAct loop of up to four solver steps:
+
+1. The solver prompt holds the guidance (graph-guided arm only), every
+   earlier step as an `Action:`/`Observation:` pair, and the question.
+2. A reply containing `Answer:` ends the loop. The predicted answer is the
+   text after the last case-insensitive `Answer:` marker, so colons in the
+   reasoning before it do not leak into the prediction.
+3. Any other reply is a search. The query is the text after the last
+   `Search:` marker, or the whole reply when there is none. The harness
+   awaits the search backend with that query and records the result as the
+   step's observation.
+
 The default search backend, `EchoSearch`, returns `(no results for: ...)` for
 every query. Both arms then answer from the model's own knowledge. For a
 meaningful comparison, plug in a real retriever first (see "Plugging in a
@@ -112,8 +124,11 @@ Comparison options: `--resamples` (default 10 000) and `--bootstrap-seed`
 ### Cost knobs
 
 - **LLM calls per task:** the baseline makes up to 4 solver calls. The guided
-  arm makes up to 4 solver calls plus up to 4 guidance calls. Guidance is
-  cached on the last action and observation.
+  arm makes up to 4 solver calls plus up to 4 guidance calls. The guidance
+  cache key includes the trajectory window, which grows every step, so
+  within one question each step usually makes its own guidance call.
+- **Search calls per task:** each arm calls the search backend up to 4
+  times, once for every step that does not answer.
 - **Total calls:** at most `n x seeds x (4 + 8)` with a graph, or
   `n x seeds x 4` for the baseline only.
 - **What to turn down:** `--n` and the number of seeds are the main knobs.
@@ -182,7 +197,9 @@ ids.
 ## Plugging in a real search backend
 
 Any async callable that takes a query string and returns an observation
-string works:
+string works. The harness calls it once for every solver step that does not
+answer, and shows the returned string to the solver as that step's
+observation:
 
 <!-- doc-test: skip downloads HotpotQA and calls a real LLM -->
 ```python

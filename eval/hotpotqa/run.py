@@ -151,7 +151,22 @@ class HotpotQAEvaluation:
         agents: EvaluationAgents,
         graph: ProceduralGraph | None,
     ) -> EvalResult:
-        """Run one question with the given setup. Returns one EvalResult."""
+        """Run one question with the given setup.
+
+        Each reply without an `Answer:` marker is run through the solver's
+        search backend, and the `(reply, observation)` pair is added to the
+        trajectory the solver sees on its next step.
+
+        Args:
+            question: The HotpotQA question.
+            task_id: Task id recorded in the result.
+            expected: Gold answer.
+            agents: Builds the solver and, with a graph, the adapter.
+            graph: Graph for guidance, or `None` for the baseline arm.
+
+        Returns:
+            The scored result.
+        """
         solver = agents.solver()
         adapter = agents.adapter(solver, graph)
         trajectory: list[tuple[str, str]] = []
@@ -171,7 +186,8 @@ class HotpotQAEvaluation:
             if reply.answer is not None:
                 predicted = reply.answer
                 break
-            trajectory.append((action, ""))
+            observation = await solver.search(reply.query)
+            trajectory.append((action, observation))
         return EvalResult(
             task_id=task_id,
             question=question,

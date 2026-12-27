@@ -30,8 +30,10 @@ python -m eval.hotpotqa.compare \
 
 - `tasks.py`: `HotpotQATask` and `HotpotQADataset`, which handles the
   download, caching and loading of the split.
-- `solver.py`: `HotpotQASolver`, a ReAct-style solver, and `EchoSearch`, a
-  placeholder search backend that finds nothing.
+- `solver.py`: `HotpotQASolver`, a ReAct-style solver whose prompt shows
+  earlier actions and observations, `ReactReply`, which splits a reply into
+  an answer or a search query, and `EchoSearch`, a placeholder search
+  backend that finds nothing.
 - `scoring.py`: `EvalResult` and `AnswerScorer`, which computes EM, token F1
   and aggregates.
 - `records.py`: `RunManifest`, `GitRevision`, `RunDirectory` and `RunRecord`,
