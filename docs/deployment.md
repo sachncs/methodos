@@ -100,6 +100,15 @@ builds the service from the environment, so a malformed or unsafe
 configuration stops the process before it serves traffic. Importing
 `methodos.service` or any of its other modules has no side effects.
 
+The Compose file forwards every `METHODOS_*` variable in the table above, and
+the four provider keys, from the shell that runs `docker compose`. To keep
+them in a file instead, pass it with
+`docker compose --env-file /secure/methodos.env -f docker/compose.yml up methodos`.
+A variable left unset reaches the container as an empty value, which the
+service treats as its documented default. Storage is fixed to
+`PGRAPH_BACKEND=sqlite` with `PGRAPH_HOME=/data`; the other `PGRAPH_*`
+variables are not forwarded.
+
 The Compose file defaults to `METHODOS_ENV=production` and fails closed until
 API keys and explicit role mappings are supplied. For an intentionally
 unauthenticated local Compose sandbox, set `METHODOS_ENV=development` explicitly
