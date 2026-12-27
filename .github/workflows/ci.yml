@@ -108,7 +108,7 @@ jobs:
         run: |
           set +e
           docker run --rm --entrypoint python methodos:ci \
-            -c 'import methodos.service' \
+            -c 'import methodos.service.asgi' \
             >"${RUNNER_TEMP}/methodos-image-startup.log" 2>&1
           status=$?
           set -e
@@ -167,7 +167,7 @@ jobs:
             METHODOS_API_KEY_ROLES='' \
             METHODOS_TENANT_KEYS='' \
             docker compose -f docker/compose.yml run --rm --no-deps \
-              --entrypoint python methodos -c 'import methodos.service' \
+              --entrypoint python methodos -c 'import methodos.service.asgi' \
               >"${RUNNER_TEMP}/methodos-compose-startup.log" 2>&1
           status=$?
           set -e
@@ -183,7 +183,7 @@ jobs:
             METHODOS_API_KEY_ROLES=ci-production-key-0123456789=reader \
             METHODOS_TENANT_KEYS='' \
             docker compose -f docker/compose.yml run --rm --no-deps \
-              --entrypoint python methodos -c 'import methodos.service'
+              --entrypoint python methodos -c 'import methodos.service.asgi'
 
       - name: Validate Prometheus configuration and alert rules
         run: |
