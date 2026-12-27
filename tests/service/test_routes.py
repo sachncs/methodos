@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
@@ -653,3 +654,33 @@ class TestSnapshotEndpoint(ServiceTestCase):
             headers={"If-Match": "0"},
         )
         assert response.status_code == 404
+
+
+class TestTenantConflictMessages(ServiceTestCase):
+    KEY = "tenant-key-0123456789abcdef"
+
+    @pytest.fixture
+    def tenant_client(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> Iterator[TestClient]:
+        """Client of a tenant-scoped service with an empty repository."""
+        monkeypatch.setenv("METHODOS_TENANT_KEYS", f"acme:{self.KEY}")
+        monkeypatch.setenv("METHODOS_API_KEY_ROLES", f"{self.KEY}=reader|writer|operator")
+        repo = SQLiteRepository(db_path=tmp_path / "tenant.db")
+        app = ApiApplication.from_env(repo=repo, llm=ScriptedLLM()).build()
+        with TestClient(app, headers={"x-api-key": self.KEY}) as test_client:
+            yield test_client
+
+    def test_conflicts_name_the_public_graph_id(self, tenant_client: TestClient) -> None:
+        assert tenant_client.post("/v1/graphs", json={"id": "g"}).status_code == 201
+        duplicate = tenant_client.post("/v1/graphs", json={"id": "g"})
+        stale_update = tenant_client.put(
+            "/v1/graphs/g", headers={"If-Match": "5"}, json={"id": "g"}
+        )
+        stale_snapshot = tenant_client.post("/v1/graphs/g/snapshot/v1", headers={"If-Match": "5"})
+        assert tenant_client.post("/v1/graphs/g/snapshot/v1", headers={"If-Match": "0"})
+        stale_rollback = tenant_client.post("/v1/graphs/g/rollback/v1", headers={"If-Match": "5"})
+        assert duplicate.json()["detail"] == "graph 'g' already exists"
+        for response in (stale_update, stale_snapshot, stale_rollback):
+            assert response.status_code == 409
+            assert response.json()["detail"] == "graph 'g' is not at revision 5"

@@ -262,6 +262,24 @@ class GraphRoutes:
             status_code=201,
         )
 
+    @staticmethod
+    def revision_conflict(graph_id: str, expected_revision: int) -> HTTPException:
+        """Return the 409 for a stale `If-Match`, naming only the public graph id.
+
+        The storage error is not echoed: in tenant mode it names the
+        tenant-scoped storage id.
+
+        Args:
+            graph_id: The public graph id.
+            expected_revision: The revision the client sent.
+
+        Returns:
+            The exception to raise.
+        """
+        return HTTPException(
+            status_code=409, detail=f"graph {graph_id!r} is not at revision {expected_revision}"
+        )
+
     async def get_graph(  # noqa: D102 - no OpenAPI description
         self,
         graph_id: str,
@@ -295,7 +313,9 @@ class GraphRoutes:
         try:
             await self.graphs.create(tenant_id, new_graph)
         except GraphAlreadyExistsError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=409, detail=f"graph {request.id!r} already exists"
+            ) from exc
         return new_graph
 
     async def get_guidance(  # noqa: D102 - no OpenAPI description
@@ -353,7 +373,7 @@ class GraphRoutes:
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="graph not found") from None
         except GraphRevisionConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise self.revision_conflict(graph_id, expected_revision) from exc
         logger.info("graph_updated", graph_id=graph_id, revision=updated.revision)
         return updated.model_copy(update={"id": graph_id})
 
@@ -380,7 +400,7 @@ class GraphRoutes:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except GraphRevisionConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise self.revision_conflict(graph_id, expected_revision) from exc
         logger.info("graph_rolled_back", graph_id=graph_id, tag=tag, revision=restored.revision)
         return restored.model_copy(update={"id": graph_id})
 
@@ -409,7 +429,7 @@ class GraphRoutes:
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="graph not found") from None
         except GraphRevisionConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise self.revision_conflict(graph_id, expected_revision) from exc
         logger.info("graph_snapshotted", graph_id=graph_id, tag=tag, revision=expected_revision)
         return SnapshotResponse(graph_id=graph_id, tag=tag, revision=expected_revision)
 

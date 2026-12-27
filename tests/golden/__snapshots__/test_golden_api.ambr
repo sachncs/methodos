@@ -290,7 +290,7 @@
     dict({
       'body': dict({
         'code': 'conflict',
-        'detail': "graph 'seed' revision changed from 7 to 0",
+        'detail': "graph 'seed' is not at revision 7",
         'request_id': '<uuid>',
       }),
       'headers': dict({
@@ -373,7 +373,7 @@
     dict({
       'body': dict({
         'code': 'conflict',
-        'detail': "graph 'seed' revision changed from 0 to 1",
+        'detail': "graph 'seed' is not at revision 0",
         'request_id': '<uuid>',
       }),
       'headers': dict({
