@@ -31,10 +31,10 @@ The fixture scores in those tests are made up and do not measure anything.
 These come from the paper, not from this repository (arXiv 2609.09153v1,
 Table 2, HotpotQA):
 
-| Setting (as labelled in the paper) | EM | F1 |
+| Construction Mode (as labelled in the paper) | Ans EM | Ans F1 |
 |---|---|---|
-| Baseline, no procedural graph | 58.8 | 71.21 |
-| Mode 5, procedural graph guidance | 66.30 | 78.79 |
+| Unguided Baseline (w/o PG) | 58.8 | 71.21 |
+| Mode 5: Scratch + Online Evolution | 66.30 | 78.79 |
 
 This harness is not a replication of the paper's setup. Its solver, prompts,
 retrieval backend and models may all differ from the paper's. Do not expect
