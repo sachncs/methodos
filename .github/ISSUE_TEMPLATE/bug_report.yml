@@ -1,0 +1,49 @@
+name: Bug report
+description: Report incorrect behaviour in the library, CLI, or service.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. Use the private advisory
+        flow described in SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: A minimal command, script, or request that shows the problem.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant structured log lines (METHODOS_LOG_FORMAT=json). Remove credentials and personal data.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: methodos version or commit
+      placeholder: "0.2.0 or 08e59f1"
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage backend
+      options: [SQLite, Postgres, Not applicable]
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Python version and OS
+      placeholder: "Python 3.12, macOS 15"
