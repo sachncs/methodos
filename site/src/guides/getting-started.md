@@ -219,6 +219,7 @@ The `methodos` command uses the same storage settings:
 ```bash
 methodos init --graph-id qa                 # create an empty graph
 methodos init --graph-id qa --from-path graph.json   # or import one from JSON
+methodos init --graph-id qa --force         # replace an existing graph
 methodos inspect --graph-id qa              # print a summary
 methodos replay --graph-id qa --split train # print recorded trajectories
 methodos backup ./backups/methodos.db       # online SQLite backup

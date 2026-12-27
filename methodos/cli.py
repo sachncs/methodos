@@ -28,7 +28,13 @@ import uvicorn
 
 from methodos.domain.schema import ProceduralGraph
 from methodos.logs import LoggingConfigurator
-from methodos.storage import BackupStore, Repository, StorageSettings, Task
+from methodos.storage import (
+    BackupStore,
+    GraphAlreadyExistsError,
+    Repository,
+    StorageSettings,
+    Task,
+)
 
 __all__ = ["MethodosCli", "cli"]
 
@@ -101,19 +107,33 @@ class MethodosCli:
             Path | None,
             typer.Option(help="Import from existing graph JSON."),
         ] = None,
+        force: Annotated[
+            bool,
+            typer.Option("--force", help="Replace a graph that already exists."),
+        ] = False,
     ) -> None:
         """Create a new empty graph (or import one from JSON)."""
-        asyncio.run(self.create_graph(graph_id, from_path))
+        try:
+            asyncio.run(self.create_graph(graph_id, from_path, force=force))
+        except GraphAlreadyExistsError as exc:
+            typer.echo(f"graph {graph_id!r} already exists; pass --force to replace it", err=True)
+            raise typer.Exit(code=1) from exc
 
-    async def create_graph(self, graph_id: str, from_path: Path | None) -> ProceduralGraph:
-        """Save a new or imported graph under `graph_id`.
+    async def create_graph(
+        self, graph_id: str, from_path: Path | None, *, force: bool = False
+    ) -> ProceduralGraph:
+        """Create a new or imported graph under `graph_id`.
 
         Args:
-            graph_id: Identifier of the saved graph.
+            graph_id: Identifier of the created graph.
             from_path: Optional graph JSON to import.
+            force: Replace a stored graph with the same id instead of failing.
 
         Returns:
-            The saved graph.
+            The stored graph.
+
+        Raises:
+            GraphAlreadyExistsError: When `graph_id` exists and `force` is off.
         """
         repo = self.repository()
         if from_path is not None:
@@ -121,7 +141,10 @@ class MethodosCli:
             graph = ProceduralGraph.model_validate(data).model_copy(update={"id": graph_id})
         else:
             graph = ProceduralGraph(id=graph_id)
-        await repo.save_graph(graph)
+        if force:
+            await repo.save_graph(graph)
+        else:
+            await repo.create_graph(graph)
         logger.debug("cli_graph_created", graph_id=graph_id, imported=from_path is not None)
         typer.echo(f"created graph {graph_id!r}")
         return graph

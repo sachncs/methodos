@@ -66,7 +66,8 @@ in the error, so a misconfigured process fails before it serves traffic.
 ## CLI
 
 ```bash
-methodos init --graph-id my-graph     # create an empty graph
+methodos init --graph-id my-graph     # create an empty graph; fails if it exists
+methodos init --graph-id my-graph --force   # replace an existing graph
 methodos inspect --graph-id my-graph  # show a summary
 methodos serve                        # start FastAPI on 127.0.0.1:8000
 methodos replay --graph-id my-graph   # print recent trajectories

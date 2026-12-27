@@ -148,6 +148,30 @@ class TestInitCommand(CliTestCase):
         assert result.exit_code == 0
         assert "created graph 'y'" in result.stdout
 
+    def test_refuses_to_replace_existing_graph(
+        self,
+        runner: CliRunner,
+        seeded_filesystem_repo: FilesystemRepository,
+    ) -> None:
+        environment = {"PGRAPH_HOME": os.environ["PGRAPH_HOME"], "PGRAPH_BACKEND": "filesystem"}
+        result = runner.invoke(cli, ["init", "--graph-id", "g"], env=environment)
+        assert result.exit_code == 1
+        assert "graph 'g' already exists; pass --force to replace it" in result.stderr
+        assert len(asyncio.run(seeded_filesystem_repo.load_graph("g")).nodes) == 2
+
+    def test_force_replaces_existing_graph(
+        self,
+        runner: CliRunner,
+        seeded_filesystem_repo: FilesystemRepository,
+    ) -> None:
+        environment = {"PGRAPH_HOME": os.environ["PGRAPH_HOME"], "PGRAPH_BACKEND": "filesystem"}
+        result = runner.invoke(
+            cli, ["init", "--graph-id", "g", "--force"], env=environment, catch_exceptions=False
+        )
+        assert result.exit_code == 0
+        assert "created graph 'g'" in result.stdout
+        assert asyncio.run(seeded_filesystem_repo.load_graph("g")).nodes == {}
+
     def test_missing_from_path_fails(
         self,
         runner: CliRunner,
