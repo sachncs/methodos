@@ -8,7 +8,8 @@ development uses `uv`.
 
 - Python 3.12+ for the runtime
 - An LLM API key (OpenAI, Anthropic, Google, or Groq) — set as `OPENAI_API_KEY`
-  or the provider-specific equivalent
+  or the provider-specific equivalent, and choose the matching model with
+  `METHODOS_LLM_MODEL` (the default, `gpt-4o-mini`, needs `OPENAI_API_KEY`)
 - Optional: `sqlite-vec` for semantic graph node matching
 - Optional: Postgres with `asyncpg` for horizontally scaled service deployments
 
@@ -41,6 +42,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `PGRAPH_VEC` | `0` | `1` enables sqlite-vec |
 | `PGRAPH_VEC_DIM` | `1536` | embedding dimension when `PGRAPH_VEC=1` |
 | `METHODOS_ENV` | `development` for source runs; `production` in the container image and Compose | `development`, `test`, `staging`, or `production`; staging/production fail closed without auth and durable persistence |
+| `METHODOS_LLM_MODEL` | `gpt-4o-mini` | LiteLLM model name the service uses for guidance, for example `anthropic/claude-sonnet-4-5` or `groq/llama-3.3-70b-versatile`; set the matching provider key below |
 | `OPENAI_API_KEY` | — | required for OpenAI / litellm |
 | `ANTHROPIC_API_KEY` | — | for Anthropic via litellm |
 | `GOOGLE_API_KEY` | — | for Google via litellm |
@@ -106,7 +108,8 @@ and do not expose the port beyond the local host.
 
 ### Production checklist
 
-- [ ] Set `OPENAI_API_KEY` (or equivalent) in the deployment environment.
+- [ ] Set `OPENAI_API_KEY` (or equivalent) in the deployment environment, and
+      `METHODOS_LLM_MODEL` when the provider is not OpenAI.
 - [ ] Set `METHODOS_API_KEY` or `METHODOS_API_KEYS` for any non-local deployment; `/health` and
       `/metrics` remain public for probes and scraping.
 - [ ] Set `METHODOS_ENV=production` (or `staging`) so startup rejects missing

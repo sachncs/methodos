@@ -185,6 +185,7 @@ The service reads the same `PGRAPH_*` variables plus `METHODOS_*` settings
 
 ```bash
 export OPENAI_API_KEY=...          # the service's default model is gpt-4o-mini
+# export METHODOS_LLM_MODEL=anthropic/claude-sonnet-4-5 ANTHROPIC_API_KEY=...   # another provider
 uvicorn methodos.service.asgi:app --host 127.0.0.1 --port 8000
 curl -s http://127.0.0.1:8000/health
 ```

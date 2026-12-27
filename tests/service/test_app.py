@@ -54,6 +54,24 @@ class TestApiApplicationConfiguration(ServiceTestCase):
                 == 2
             )
 
+    @pytest.mark.parametrize(
+        ("environ", "model"),
+        [
+            ({}, "gpt-4o-mini"),
+            ({"METHODOS_LLM_MODEL": "  "}, "gpt-4o-mini"),
+            (
+                {"METHODOS_LLM_MODEL": " anthropic/claude-sonnet-4-5 "},
+                "anthropic/claude-sonnet-4-5",
+            ),
+        ],
+    )
+    def test_llm_model_variable_selects_the_default_client_model(
+        self, seeded_repo: SQLiteRepository, environ: dict[str, str], model: str
+    ) -> None:
+        application = ApiApplication.from_env(repo=seeded_repo, environ=environ)
+        assert isinstance(application.llm, LiteLLMClient)
+        assert application.llm.model == model
+
     @pytest.mark.parametrize("value", ["not-an-int", "0", "-1"])
     def test_rejects_invalid_token_budget_values(
         self,

@@ -24,7 +24,7 @@ from methodos.service.middleware import InMemoryRateLimiter, RequestHardeningMid
 from methodos.service.routes import EvolutionRoutes, GraphRoutes, HealthRoutes, TenantGraphs
 from methodos.service.runners import EvolutionRunner
 from methodos.service.security import ApiKeyAuthenticator, RequestValidator
-from methodos.service.settings import ServiceSettings, TokenBudgetSettings
+from methodos.service.settings import EnvironmentReader, ServiceSettings, TokenBudgetSettings
 from methodos.storage import RateLimiter, Repository, StorageSettings
 
 __all__ = [
@@ -48,11 +48,13 @@ class ApiApplication:
         rate_limiter: The repository when it shares rate limits across
             processes, else a process-local limiter.
         DEFAULT_MODEL: Model of the default LiteLLM client.
+        MODEL_VARIABLE: Variable that overrides `DEFAULT_MODEL` in `from_env`.
         CORS_METHODS: Methods allowed for browser origins.
         CORS_HEADERS: Request headers allowed for browser origins.
     """
 
     DEFAULT_MODEL = "gpt-4o-mini"
+    MODEL_VARIABLE = "METHODOS_LLM_MODEL"
     CORS_METHODS = ("GET", "POST", "PUT")
     CORS_HEADERS = (
         "content-type",
@@ -117,7 +119,8 @@ class ApiApplication:
 
         Args:
             repo: Graph repository; defaults to `StorageSettings.from_env().open()`.
-            llm: LLM client; defaults to a LiteLLM client using `DEFAULT_MODEL`
+            llm: LLM client; defaults to a LiteLLM client for the model named
+                by `METHODOS_LLM_MODEL` (`DEFAULT_MODEL` when unset or blank)
                 with the durable token budget from `TokenBudgetSettings`.
             evolution_runner: Optional host-owned evolution job launcher.
             evolution_worker: Optional supervised worker whose liveness is
@@ -136,7 +139,7 @@ class ApiApplication:
             llm
             if llm is not None
             else LiteLLMClient(
-                model=cls.DEFAULT_MODEL,
+                model=EnvironmentReader.of(environ).text(cls.MODEL_VARIABLE) or cls.DEFAULT_MODEL,
                 budget=ScopedBudgetFactory.scoped_budget(
                     TokenBudgetSettings.from_env(environ), backend_repo
                 ),
