@@ -39,7 +39,7 @@ by the alert rules or the dashboard disappears.
 | `methodos_http_request_duration_seconds` | histogram | `method` | HTTP request latency, with the same bounded `method` label |
 | `methodos_auth_failures_total` | counter | `reason` (`unauthorized`, `forbidden`) | Authentication and authorization failures |
 | `methodos_llm_attempts_total` | counter | `model`, `outcome` (`started`, `succeeded`, `failed`, `timeout`, `circuit_open`, `budget_rejected`) | LLM provider attempts |
-| `methodos_evolution_jobs` | gauge | `state` (`queued`, `running`, `failed`) | Job queue depth, when a runner with counts is configured |
+| `methodos_evolution_jobs` | gauge | `state` (`queued`, `running`, `failed`) | Job queue depth, when `ApiApplication` has a job store: the `job_store` argument, or the store of a `StoreBackedEvolutionRunner` |
 | `methodos_evolution_worker` | gauge | `state` (`running`, `consecutive_errors`, `last_heartbeat`) | Worker liveness, when a worker is passed to `ApiApplication` |
 
 Labels never contain request IDs, tenant IDs, graph IDs or secrets.

@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from methodos import __version__
-from methodos.jobs import EvolutionJobWorker
+from methodos.jobs import EvolutionJobWorker, JobStore, StoreBackedEvolutionRunner
 from methodos.llm import LiteLLMClient, LLMClient
 from methodos.service.budgets import ScopedBudgetFactory
 from methodos.service.errors import ErrorResponder
@@ -43,6 +43,7 @@ class ApiApplication:
         settings: Validated service settings.
         evolution_runner: Host-owned evolution job launcher, if any.
         evolution_worker: Supervised worker whose liveness `/metrics` exports.
+        job_store: Job store whose queue counts `/metrics` exports, if any.
         authenticator: Resolves request tenants and roles.
         errors: Builds the error envelope.
         rate_limiter: The repository when it shares rate limits across
@@ -73,6 +74,7 @@ class ApiApplication:
         settings: ServiceSettings,
         evolution_runner: EvolutionRunner | None = None,
         evolution_worker: EvolutionJobWorker | None = None,
+        job_store: JobStore | None = None,
     ) -> None:
         """Wire the service components.
 
@@ -83,6 +85,9 @@ class ApiApplication:
             evolution_runner: Optional host-owned evolution job launcher.
             evolution_worker: Optional supervised worker whose liveness is
                 exported through `/metrics`.
+            job_store: Optional job store whose queue counts are exported
+                through `/metrics`; defaults to the store of a
+                `StoreBackedEvolutionRunner`.
 
         Raises:
             ValueError: When a shared runtime mode uses process-local
@@ -94,6 +99,11 @@ class ApiApplication:
         self.settings = settings
         self.evolution_runner = evolution_runner
         self.evolution_worker = evolution_worker
+        self.job_store = (
+            evolution_runner.store
+            if job_store is None and isinstance(evolution_runner, StoreBackedEvolutionRunner)
+            else job_store
+        )
         self.authenticator = ApiKeyAuthenticator(
             api_keys=settings.api_keys,
             tenant_keys=settings.tenant_keys,
@@ -113,6 +123,7 @@ class ApiApplication:
         llm: LLMClient | None = None,
         evolution_runner: EvolutionRunner | None = None,
         evolution_worker: EvolutionJobWorker | None = None,
+        job_store: JobStore | None = None,
         environ: Mapping[str, str] | None = None,
     ) -> ApiApplication:
         """Build the service from environment variables.
@@ -125,6 +136,8 @@ class ApiApplication:
             evolution_runner: Optional host-owned evolution job launcher.
             evolution_worker: Optional supervised worker whose liveness is
                 exported through `/metrics`.
+            job_store: Optional job store whose queue counts are exported
+                through `/metrics`.
             environ: Variables to read; defaults to `os.environ`.
 
         Returns:
@@ -151,6 +164,7 @@ class ApiApplication:
             settings=ServiceSettings.from_env(environ),
             evolution_runner=evolution_runner,
             evolution_worker=evolution_worker,
+            job_store=job_store,
         )
 
     def build(self) -> FastAPI:
@@ -184,7 +198,7 @@ class ApiApplication:
         graphs = TenantGraphs(self.repo, self.authenticator)
         HealthRoutes(
             self.repo,
-            evolution_runner=self.evolution_runner,
+            job_store=self.job_store,
             evolution_worker=self.evolution_worker,
         ).register(app)
         GraphRoutes(graphs, self.llm).register(app)

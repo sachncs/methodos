@@ -428,7 +428,7 @@ Assembly of the FastAPI application.
 
 | Name | Kind | Signature | Summary |
 |---|---|---|---|
-| `ApiApplication` | class | `(*, repo: Repository, llm: LLMClient, settings: ServiceSettings, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | The methodos REST service. |
+| `ApiApplication` | class | `(*, repo: Repository, llm: LLMClient, settings: ServiceSettings, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None, job_store: JobStore \| None = None)` | The methodos REST service. |
 
 ### `methodos.service.asgi`
 
@@ -504,7 +504,7 @@ HTTP routes of the service, grouped by resource.
 |---|---|---|---|
 | `EvolutionRoutes` | class | `(graphs: TenantGraphs, runner: EvolutionRunner \| None = None)` | Evolution job submission and status endpoints. |
 | `GraphRoutes` | class | `(graphs: TenantGraphs, llm: LLMClient)` | Graph read, create, guidance, update, rollback and snapshot endpoints. |
-| `HealthRoutes` | class | `(repo: Repository, *, evolution_runner: EvolutionRunner \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | Liveness, readiness and metrics endpoints. |
+| `HealthRoutes` | class | `(repo: Repository, *, job_store: JobStore \| None = None, evolution_worker: EvolutionJobWorker \| None = None)` | Liveness, readiness and metrics endpoints. |
 | `TenantGraphs` | class | `(repo: Repository, authenticator: ApiKeyAuthenticator)` | Graph access within the authenticated tenant's namespace. |
 
 ### `methodos.service.runners`

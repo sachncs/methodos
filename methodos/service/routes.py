@@ -130,7 +130,7 @@ class HealthRoutes:
 
     Attributes:
         repo: The graph repository probed for readiness.
-        evolution_runner: Optional runner whose job store feeds queue gauges.
+        job_store: Optional job store whose counts feed queue gauges.
         evolution_worker: Optional worker whose liveness feeds gauges.
     """
 
@@ -140,18 +140,18 @@ class HealthRoutes:
         self,
         repo: Repository,
         *,
-        evolution_runner: EvolutionRunner | None = None,
+        job_store: JobStore | None = None,
         evolution_worker: EvolutionJobWorker | None = None,
     ) -> None:
         """Initialize the routes.
 
         Args:
             repo: The graph repository probed for readiness.
-            evolution_runner: Optional runner whose job store feeds gauges.
+            job_store: Optional job store whose counts feed queue gauges.
             evolution_worker: Optional worker whose liveness feeds gauges.
         """
         self.repo = repo
-        self.evolution_runner = evolution_runner
+        self.job_store = job_store
         self.evolution_worker = evolution_worker
 
     def register(self, app: FastAPI) -> None:
@@ -180,10 +180,9 @@ class HealthRoutes:
 
     async def metrics(self) -> Response:
         """Expose process and client-library metrics for scraping."""
-        job_store = getattr(self.evolution_runner, "store", None)
-        if isinstance(job_store, JobStore):
+        if self.job_store is not None:
             try:
-                counts = await job_store.counts()
+                counts = await self.job_store.counts()
                 EVOLUTION_JOBS.labels("queued").set(counts.queued)
                 EVOLUTION_JOBS.labels("running").set(counts.running)
                 EVOLUTION_JOBS.labels("failed").set(counts.failed)

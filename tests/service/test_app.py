@@ -30,6 +30,7 @@ from tests.service.support import (
     NullExecutor,
     RepositoryWithProbe,
     ServiceTestCase,
+    StaticRunner,
 )
 
 
@@ -231,6 +232,27 @@ class TestHealthRoutes(ServiceTestCase):
         assert response.status_code == 200
         assert "methodos_evolution_jobs" in response.text
         assert 'state="queued"' in response.text
+
+    def test_metrics_use_an_explicit_job_store_with_a_host_runner(
+        self,
+        seeded_repo: SQLiteRepository,
+        tmp_path: Path,
+    ) -> None:
+        job_store = SQLiteEvolutionJobStore(tmp_path / "jobs.db")
+        for graph_id in ("a", "b", "c"):
+            asyncio.run(
+                job_store.create_or_get(graph_id=graph_id, k_rounds=1, idempotency_key=None)
+            )
+        app = ApiApplication(
+            repo=seeded_repo,
+            llm=ScriptedLLM(responses=["x"]),
+            settings=ServiceSettings(),
+            evolution_runner=StaticRunner(),
+            job_store=job_store,
+        ).build()
+        with TestClient(app) as metrics_client:
+            response = metrics_client.get("/metrics")
+        assert 'methodos_evolution_jobs{state="queued"} 3.0' in response.text
 
     def test_metrics_include_worker_liveness(
         self,
