@@ -97,6 +97,23 @@ The top-level `methodos` package still exports `PGAdapter`, `Solver`,
 | `AsyncCircuitBreaker` (protocol) and the `CircuitBreaker` class | `CircuitBreaker` (protocol), `InMemoryCircuitBreaker` (the old in-process class) |
 | `methodos.service.EvolutionJobStatus` | `methodos.jobs.EvolutionJobStatus` |
 
+### Protocol and constructor changes
+
+- `LLMClient` and `CircuitBreaker` now declare `async close()`. Custom LLM
+  clients and breakers must implement it (a no-op is fine).
+  `LiteLLMClient.close` also closes its breaker, and `FailoverLLMClient.close`
+  closes every provider.
+- `ScopedTokenBudget` takes a `BudgetFactory`: a callable that builds the
+  budget of a scope, plus `async close()`, which `ScopedTokenBudget.close`
+  calls once after closing the scoped budgets.
+- `PostgresScopedBudgetFactory` takes `pool=` (a `PostgresPool`, for example
+  from `PostgresTokenBudget.shared_pool`) instead of `dsn=`, and every scope
+  borrows that one pool. `PostgresTokenBudget` takes exactly one of `dsn=`
+  (it owns the pool) or `pool=` (it borrows the pool and leaves it open).
+- The `reserve_scoped_async` method of `ScopedTokenBudget` and the `is_open`
+  method of `InMemoryCircuitBreaker` are gone. Use
+  `budget_for(scope).reserve_async(...)` and `allow_request_async()`.
+
 ### Behaviour changes
 
 These follow the paper more closely (see [Paper mapping](paper-mapping.md)):
@@ -112,8 +129,10 @@ These follow the paper more closely (see [Paper mapping](paper-mapping.md)):
   strides; the default still uses the whole training split every round.
 - The rejection memory stores the full edits plus the validation score or the
   structural diagnostics, and the refiner sees them.
-- The guidance cache key includes the query and the trajectory window
-  (`GuidanceKey`), so different queries never share guidance.
+- The guidance cache key includes the graph id and revision, `guidance_hops`,
+  the query and the trajectory window (`GuidanceKey`), so different queries
+  never share guidance, and a saved graph change or a different radius never
+  reuses stale guidance.
 - One `L_max` default, `Refiner.DEFAULT_L_MAX_TOKENS` (8000 tokens).
 - New opt-in `PairedBootstrapGate`; the default gate is still the paper's
   `>=` rule (`MeanScoreGate`).
@@ -122,9 +141,48 @@ These follow the paper more closely (see [Paper mapping](paper-mapping.md)):
   must use the names in [Operations](operations.md#structured-log-events).
 - `aiosqlite` is no longer a dependency; SQLite runs through `sqlite3` in
   worker threads.
+
+These change the service, the CLI and the runtime:
+
 - The service reads API keys only from `METHODOS_API_KEYS`. Setting the old
   single-key `METHODOS_API_KEY` stops startup with an error instead of being
   used, so an old configuration cannot silently run without authentication.
+- `uvicorn methodos.service.asgi:app` is the ASGI entry point. It configures
+  logging from `METHODOS_LOG_LEVEL` and `METHODOS_LOG_FORMAT`; importing
+  `methodos.service` no longer builds an app.
+- `METHODOS_RATE_LIMIT_PER_MINUTE` now applies per client address before
+  authentication, and per API key after it. Clients behind one address share
+  the address bucket.
+- Revision conflicts (HTTP 409) read `graph '<id>' is not at revision <N>`,
+  and create conflicts read `graph '<id>' already exists`, always with the
+  public graph id.
+- Unhandled route errors return the `internal_error` envelope with the
+  request id and security headers. CORS headers are also set on 401, 413 and
+  429 responses, and preflight requests are answered before authentication.
+- Request bodies have a total read deadline,
+  `METHODOS_BODY_READ_TOTAL_TIMEOUT_SECONDS` (30 seconds by default).
+- `METHODOS_LLM_MODEL` selects the service's LLM model (default
+  `gpt-4o-mini`).
+- `METHODOS_TENANT_KEYS` rejects one API key assigned to two tenants.
+- HTTP methods outside the standard set are labelled `other` in the request
+  metrics.
+- `methodos init` refuses to replace an existing graph unless `--force` is
+  passed. Expected CLI failures print one `error: ...` line on standard error
+  and exit with code 1.
+- Token budgets are charged once per dispatched LLM attempt, after the
+  circuit check: retries are charged, requests shed by an open circuit are
+  not. A provider hang cut off by the client's total timeout counts as a
+  circuit-breaker failure.
+- A half-open in-memory circuit breaker admits exactly one probe, like the
+  SQLite and Postgres breakers.
+- Worker shutdown requeues the in-flight evolution job (or marks it failed
+  once `max_attempts` is reached) instead of setting `cancelled`.
+- An evolution run that raises in a later round saves the progress accepted
+  in earlier rounds before re-raising, and logs `evolution_aborted`.
+- Extracted subgraphs keep the parent graph id, so the guidance prompt header
+  shows the parent id.
+- `EditAddEdge` rejects an edge whose `(src, dst, relation)` triplet already
+  exists, whatever its attribute.
 
 ## Releases
 

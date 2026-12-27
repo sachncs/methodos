@@ -162,9 +162,17 @@ production-ready.
 - Worker liveness heartbeats now continue during long-running execution for
   both leased and host-owned non-leased executors, and cancellation cleans up
   execution and heartbeat tasks together.
-- Worker cancellation preserves the original cancellation signal when the
-  durable cancellation update itself fails; the failure is logged and the
-  lease/recovery path remains responsible for the unresolved job.
+- Worker cancellation (shutdown or redeploy) requeues the in-flight job, or
+  marks it failed once `max_attempts` is reached, instead of setting a
+  terminal `cancelled` status. A job claimed while the worker is being
+  cancelled is released the same way. If that update fails, the original
+  cancellation still propagates and the job comes back when its lease
+  expires. Lease renewal retries transient storage errors until the lease is
+  about to expire.
+- Schema setup is atomic and safe for processes starting at the same time:
+  SQLite applies the schema and migrations in one `BEGIN IMMEDIATE`
+  transaction, and Postgres applies them in one transaction under
+  `pg_advisory_xact_lock`. A failed migration rolls back completely.
 - SQLite now uses an atomic WAL-backed rate-limit window shared by all local
   service processes; filesystem deployments remain process-local by design.
 - `SQLiteTokenBudget` and the optional `PostgresTokenBudget` provide injectable,
@@ -285,7 +293,9 @@ production-ready.
     workers from retry storms with an atomic half-open probe; shared gateway
     policy and provider-specific breaker tuning remain open.
 17. Injectable per-client/tenant token budgets now enforce estimated input and
-    cumulative request limits before dispatch. `ScopedTokenBudget` adds an
+    cumulative request limits before each dispatched attempt, after the
+    circuit check: retries are charged, requests shed by an open circuit are
+    not. `ScopedTokenBudget` adds an
     explicit graph-capable scope routed through the polymorphic LLM contract;
     SQLite-backed durable accounting and Postgres-backed accounting remain
     available; paired deployment settings now wire scoped budgets into the

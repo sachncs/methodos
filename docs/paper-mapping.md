@@ -112,6 +112,6 @@ reproducing them.
 | Cycle repair choice | Unspecified which edge to drop | All edges of each DFS back edge, visiting nodes in insertion order and edges in list order; logged as `graph_cycle_repaired` | Deterministic and auditable |
 | `L_max` | Unstated | 8000 tokens, approximated as 4 characters per token (`TokenTail.CHARS_PER_TOKEN`) | No tokenizer dependency |
 | Task scores | `S_i ∈ [0, 1]` | Binary by default (`BinaryScorer`); fractional through a `TaskScorer`; out-of-range scores raise `ValueError` | The environment protocol only signals success or failure |
-| Guidance caching | Not discussed | `GuidanceCache` keyed by `GuidanceKey` (graph id, query, last action, trajectory window) | Repeated identical prompts reuse the guidance |
+| Guidance caching | Not discussed | `GuidanceCache` keyed by `GuidanceKey` (graph id and revision, guidance hops, query, last action, trajectory window) | Repeated identical prompts reuse the guidance |
 | Persistence and serving | Out of scope | SQLite, filesystem and Postgres stores, a CLI and a FastAPI service | Production deployment |
 | Benchmarks | Seven benchmarks | HotpotQA harness only (`eval/hotpotqa/`) | Other benchmarks need their own simulators |

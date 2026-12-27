@@ -123,8 +123,9 @@ instead of assuming them.
    first step).
 2. `NeighborhoodExtractor.extract` takes the `guidance_hops`-hop
    neighbourhood of that node. When nothing matches, the full graph is used.
-3. `GuidanceCache` is checked with a `GuidanceKey` made of the graph id, the
-   query, the last action and the last `trajectory_window` steps.
+3. `GuidanceCache` is checked with a `GuidanceKey` made of the graph id and
+   revision, `guidance_hops`, the query, the last action and the last
+   `trajectory_window` steps.
 4. On a miss, `GuidanceGenerator.generate` sends `GuidancePrompt` to the LLM
    at temperature 0 and caches the paragraph.
 5. The paragraph goes into `AgentState.context` under
