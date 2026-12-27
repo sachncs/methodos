@@ -140,7 +140,7 @@ class TestApiKeyRoles:
 
 
 class TestApiKeyAuthentication(ServiceTestCase):
-    def test_create_app_enforces_production_role_configuration(
+    def test_api_application_enforces_production_role_configuration(
         self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         key = "production-key-1234"
@@ -156,7 +156,7 @@ class TestApiKeyAuthentication(ServiceTestCase):
                 == 200
             )
 
-    def test_create_app_rejects_production_implicit_roles(
+    def test_api_application_rejects_production_implicit_roles(
         self, seeded_repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("METHODOS_ENV", "production")
