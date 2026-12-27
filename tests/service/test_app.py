@@ -194,15 +194,19 @@ class TestHealthRoutes(ServiceTestCase):
         self,
         graph: ProceduralGraph,
     ) -> None:
+        repo = RepositoryWithProbe(graph)
         app = ApiApplication.from_env(
-            repo=cast(Repository, RepositoryWithProbe(graph)),
+            repo=cast(Repository, repo),
             llm=ScriptedLLM(responses=["x"]),
         ).build()
         with TestClient(app) as readiness_client:
             response = readiness_client.get("/ready")
+            assert repo.initialized
+            assert not repo.closed
 
         assert response.status_code == 200
         assert response.json() == {"status": "ready"}
+        assert repo.closed
 
     def test_metrics_endpoint_is_available(self, client: TestClient) -> None:
         client.get("/health")

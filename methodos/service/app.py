@@ -203,11 +203,8 @@ class ApiApplication:
         """
         app.state.repo = self.repo
         app.state.llm = self.llm
-        initialize = getattr(self.repo, "initialize", None)
-        close = getattr(self.repo, "close", None)
         close_llm = getattr(self.llm, "close", None)
-        if initialize is not None:
-            await initialize()
+        await self.repo.initialize()
         logger.info(
             "service_started",
             backend=type(self.repo).__name__,
@@ -219,6 +216,5 @@ class ApiApplication:
         finally:
             if close_llm is not None:
                 await close_llm()
-            if close is not None:
-                await close()
+            await self.repo.close()
             logger.info("service_stopped", backend=type(self.repo).__name__)

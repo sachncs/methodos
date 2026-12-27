@@ -137,10 +137,25 @@ class RecordingSend:
         self.messages.append(message)
 
 
-class RepositoryWithProbe:
+class PartialRepository:
+    """Partial repository that records the lifecycle calls the service makes."""
+
+    def __init__(self) -> None:
+        self.initialized = False
+        self.closed = False
+
+    async def initialize(self) -> None:
+        self.initialized = True
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class RepositoryWithProbe(PartialRepository):
     """Partial repository whose readiness probe finds a graph."""
 
     def __init__(self, graph: ProceduralGraph) -> None:
+        super().__init__()
         self.graph = graph
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
@@ -148,7 +163,7 @@ class RepositoryWithProbe:
         return self.graph
 
 
-class BrokenRepository:
+class BrokenRepository(PartialRepository):
     """Partial repository whose storage is unavailable."""
 
     async def load_graph(self, graph_id: str) -> ProceduralGraph:
@@ -172,6 +187,9 @@ class HangingLLM:
             self.cancelled.set()
             raise
         return "unreachable"
+
+    async def close(self) -> None:
+        """Release nothing; the client holds no resources."""
 
 
 class NullExecutor:
