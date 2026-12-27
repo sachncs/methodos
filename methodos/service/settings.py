@@ -333,14 +333,17 @@ class ServiceSettings:
             The validated settings.
 
         Raises:
-            ValueError: When a variable is malformed or the combination is
-                unsafe for the runtime mode.
+            ValueError: When a variable is malformed, the combination is
+                unsafe for the runtime mode, or the removed single-key
+                `METHODOS_API_KEY` is set (rejected so that an old
+                configuration fails instead of silently disabling auth).
         """
         reader = EnvironmentReader.of(environ)
+        if reader.text("METHODOS_API_KEY"):
+            raise ValueError(
+                "METHODOS_API_KEY is not read; set METHODOS_API_KEYS (comma-separated) instead"
+            )
         api_keys = reader.items("METHODOS_API_KEYS")
-        if not api_keys:
-            legacy_api_key = reader.text("METHODOS_API_KEY")
-            api_keys = (legacy_api_key,) if legacy_api_key else ()
         tenant_keys = cls.parse_tenant_keys(reader.text("METHODOS_TENANT_KEYS"))
         tenant_id = RequestValidator.tenant_id(
             reader.text("METHODOS_TENANT_ID", "default") or "default"

@@ -112,6 +112,9 @@ These follow the paper more closely (see [Paper mapping](paper-mapping.md)):
   must use the names in [Operations](operations.md#structured-log-events).
 - `aiosqlite` is no longer a dependency; SQLite runs through `sqlite3` in
   worker threads.
+- The service reads API keys only from `METHODOS_API_KEYS`. Setting the old
+  single-key `METHODOS_API_KEY` stops startup with an error instead of being
+  used, so an old configuration cannot silently run without authentication.
 
 ## Releases
 

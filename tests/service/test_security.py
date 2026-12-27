@@ -169,7 +169,7 @@ class TestApiKeyAuthentication(ServiceTestCase):
         seeded_repo: SQLiteRepository,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setenv("METHODOS_API_KEY", "test-secret")
+        monkeypatch.setenv("METHODOS_API_KEYS", "test-secret")
         app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
         with TestClient(app) as protected_client:
             assert protected_client.get("/v1/graphs/g1").status_code == 401
@@ -238,7 +238,6 @@ class TestApiKeyAuthentication(ServiceTestCase):
         seeded_repo: SQLiteRepository,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.delenv("METHODOS_API_KEY", raising=False)
         monkeypatch.setenv("METHODOS_TENANT_KEYS", "alpha:key-a,beta:key-b")
         app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM(responses=["x"])).build()
         with TestClient(app) as tenant_client:
@@ -264,7 +263,6 @@ class TestApiKeyAuthentication(ServiceTestCase):
         seeded_repo: SQLiteRepository,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.delenv("METHODOS_API_KEY", raising=False)
         monkeypatch.setenv("METHODOS_TENANT_KEYS", "alpha:key-a,beta:key-b")
         app = ApiApplication.from_env(repo=seeded_repo, llm=ScriptedLLM()).build()
         with TestClient(app) as tenant_client:

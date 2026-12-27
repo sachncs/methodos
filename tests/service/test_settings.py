@@ -105,9 +105,13 @@ class TestServiceSettings:
         assert settings.api_key_roles.for_key(key) == frozenset({"operator"})
         assert settings.authenticated
 
-    def test_legacy_api_key_is_used_without_api_keys(self) -> None:
-        settings = ServiceSettings.from_env({"METHODOS_API_KEY": " legacy "})
-        assert settings.api_keys == ("legacy",)
+    @pytest.mark.parametrize(
+        "environ",
+        [{"METHODOS_API_KEY": "removed"}, {"METHODOS_API_KEY": "a", "METHODOS_API_KEYS": "b"}],
+    )
+    def test_removed_single_api_key_variable_is_rejected(self, environ: dict[str, str]) -> None:
+        with pytest.raises(ValueError, match="METHODOS_API_KEY is not read; set METHODOS_API_KEYS"):
+            ServiceSettings.from_env(environ)
 
     def test_blank_integer_variables_use_defaults(self) -> None:
         settings = ServiceSettings.from_env(

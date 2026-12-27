@@ -47,8 +47,7 @@ in the error, so a misconfigured process fails before it serves traffic.
 | `ANTHROPIC_API_KEY` | — | for Anthropic via litellm |
 | `GOOGLE_API_KEY` | — | for Google via litellm |
 | `GROQ_API_KEY` | — | for Groq via litellm |
-| `METHODOS_API_KEY` | — | optional API key for non-public REST endpoints |
-| `METHODOS_API_KEYS` | — | comma-separated overlapping keys for zero-downtime key rotation; takes precedence over `METHODOS_API_KEY` |
+| `METHODOS_API_KEYS` | — | comma-separated API keys for non-public REST endpoints; list overlapping keys for zero-downtime rotation. The removed single-key `METHODOS_API_KEY` is rejected at startup |
 | `METHODOS_API_KEY_ROLES` | — | comma-separated `key=reader|writer|operator` assignments; required for every key in staging/production |
 | `METHODOS_TENANT_KEYS` | — | optional comma-separated `tenant:key` pairs; enables tenant isolation. Tenant ids and keys must each be unique |
 | `METHODOS_TENANT_ID` | `default` | single-tenant identity when tenant keys are not configured |
@@ -110,7 +109,7 @@ and do not expose the port beyond the local host.
 
 - [ ] Set `OPENAI_API_KEY` (or equivalent) in the deployment environment, and
       `METHODOS_LLM_MODEL` when the provider is not OpenAI.
-- [ ] Set `METHODOS_API_KEY` or `METHODOS_API_KEYS` for any non-local deployment; `/health` and
+- [ ] Set `METHODOS_API_KEYS` for any non-local deployment; `/health` and
       `/metrics` remain public for probes and scraping.
 - [ ] Set `METHODOS_ENV=production` (or `staging`) so startup rejects missing
       authentication and process-local filesystem persistence.
@@ -122,7 +121,7 @@ and do not expose the port beyond the local host.
       role assignments.
 - [ ] For multiple tenants, set `METHODOS_TENANT_KEYS` and send the matching
       `X-API-Key`; the server derives the tenant and rejects mismatched
-      `X-Tenant-ID` headers. Do not use a shared `METHODOS_API_KEY` in this mode.
+      `X-Tenant-ID` headers. Do not also use shared `METHODOS_API_KEYS` in this mode.
 - [ ] For durable graph-scoped LLM quotas, set both token budget variables. Use
       SQLite for a single service process group or Postgres for horizontally
       scaled deployments; filesystem mode rejects this configuration.
