@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from eval.hotpotqa.records import DEFAULT_RESULTS_DIR
 from eval.hotpotqa.run import EvaluationAgents, HotpotQAEvaluation
 from eval.hotpotqa.scoring import AnswerScorer, EvalResult
-from eval.hotpotqa.solver import EchoSearch
+from eval.hotpotqa.solver import EchoSearch, ReactReply
 from eval.hotpotqa.tasks import DEFAULT_DATA_DIR, HotpotQADataset, HotpotQATask
 from methodos.domain.schema import Node, ProceduralGraph
 from tests.support.base import MethodosTestCase
@@ -239,6 +239,27 @@ class TestDownloadIfMissing:
 class TestEchoSearch:
     async def test_echoes_query(self) -> None:
         assert await EchoSearch()("paris") == "(no results for: paris)"
+
+
+class TestReactReply:
+    def test_answer_is_the_first_line_after_the_last_marker(self) -> None:
+        reply = ReactReply.parse(
+            "Thought: note: two hops.\nAnswer: Animorphs\n\nI found that Animorphs is a series."
+        )
+        assert reply.answer == "Animorphs"
+
+    def test_answer_on_the_line_after_a_bare_marker(self) -> None:
+        assert ReactReply.parse("Answer:\n  Chief of Protocol\nbecause ...").answer == (
+            "Chief of Protocol"
+        )
+
+    def test_search_query_is_the_first_line_after_the_last_marker(self) -> None:
+        reply = ReactReply.parse("Search: Kiss and Tell 1945 film\nThen I will check the cast.")
+        assert reply.answer is None
+        assert reply.query == "Kiss and Tell 1945 film"
+
+    def test_reply_without_markers_is_a_search_for_the_whole_text(self) -> None:
+        assert ReactReply.parse("  Corliss Archer actress \n").query == "Corliss Archer actress"
 
 
 class TestHotpotQAEvaluation(MethodosTestCase):

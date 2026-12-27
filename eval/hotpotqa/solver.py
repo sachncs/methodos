@@ -25,7 +25,8 @@ logger = structlog.get_logger(__name__)
 REACT_PROMPT: str = """\
 You are an agent answering multi-hop questions. To look something up, end your \
 response with "Search: <query>"; the result comes back as an observation. End \
-your response with "Answer: <answer>" when you have the final answer.
+your response with "Answer: <answer>" when you have the final answer; put only \
+the short answer on that line.
 
 {context}
 
@@ -40,10 +41,11 @@ class ReactReply:
     """One solver reply, split into a final answer or a search query.
 
     Attributes:
-        answer: Text after the last case-insensitive `Answer:` marker, or
-            `None` when the reply has no such marker.
-        query: Text after the last case-insensitive `Search:` marker, or the
-            whole stripped reply when it has none.
+        answer: First non-empty line after the last case-insensitive
+            `Answer:` marker, or `None` when the reply has no such marker.
+            Explanations a model adds after the answer are not part of it.
+        query: First non-empty line after the last case-insensitive
+            `Search:` marker, or the whole stripped reply when it has none.
     """
 
     answer: str | None
@@ -57,7 +59,9 @@ class ReactReply:
         """Parse one solver reply.
 
         Colons in the reasoning before a marker are ignored, because only
-        the text after the last marker is taken.
+        the text after the last marker is taken, and only its first
+        non-empty line, so trailing explanation does not leak into the
+        answer or the search query.
 
         Args:
             text: The raw solver reply.
@@ -66,8 +70,22 @@ class ReactReply:
             The parsed reply.
         """
         answers = cls.ANSWER_MARKER.split(text)
-        answer = answers[-1].strip() if len(answers) > 1 else None
-        return cls(answer=answer, query=cls.SEARCH_MARKER.split(text)[-1].strip())
+        answer = cls.first_line(answers[-1]) if len(answers) > 1 else None
+        searches = cls.SEARCH_MARKER.split(text)
+        query = cls.first_line(searches[-1]) if len(searches) > 1 else text.strip()
+        return cls(answer=answer, query=query)
+
+    @staticmethod
+    def first_line(text: str) -> str:
+        """Return the first non-empty line of `text`, stripped.
+
+        Args:
+            text: Text following a marker.
+
+        Returns:
+            That line, or the empty string when every line is blank.
+        """
+        return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
 class HotpotQASolver:

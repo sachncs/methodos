@@ -70,10 +70,11 @@ Each question runs as a short ReAct loop of up to four solver steps:
 1. The solver prompt holds the guidance (graph-guided arm only), every
    earlier step as an `Action:`/`Observation:` pair, and the question.
 2. A reply containing `Answer:` ends the loop. The predicted answer is the
-   text after the last case-insensitive `Answer:` marker, so colons in the
-   reasoning before it do not leak into the prediction.
-3. Any other reply is a search. The query is the text after the last
-   `Search:` marker, or the whole reply when there is none. The harness
+   first non-empty line after the last case-insensitive `Answer:` marker, so
+   colons in the reasoning before it, and any explanation after it, do not
+   leak into the prediction.
+3. Any other reply is a search. The query is the first non-empty line after
+   the last `Search:` marker, or the whole reply when there is none. The harness
    awaits the search backend with that query and records the result as the
    step's observation.
 

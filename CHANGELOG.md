@@ -199,7 +199,8 @@ Evaluation and deployment:
 
 - The HotpotQA harness runs every non-answer step through the search
   backend, records the observation and shows earlier steps to the solver.
-  The answer is the text after the last `Answer:` marker.
+  The answer (and a search query) is the first non-empty line after the
+  last `Answer:` (or `Search:`) marker.
 - `docker/compose.yml` forwards every documented `METHODOS_*` variable.
 - The docs describe `PGRAPH_VEC` as a storage-only index (methodos does not
   use it for node matching) and quote the paper's Table 2 labels exactly.
