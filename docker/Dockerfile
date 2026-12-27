@@ -25,6 +25,16 @@ RUN if [ "$METHODOS_POSTGRES" = "1" ]; then \
       uv sync --frozen --no-dev --no-install-project; \
     fi
 
+# Install methodos itself (non-editable) so its package metadata, which
+# `methodos.__version__` reads, exists in the virtual environment.
+COPY README.md ./
+COPY methodos ./methodos
+RUN if [ "$METHODOS_POSTGRES" = "1" ]; then \
+      uv sync --frozen --no-dev --no-editable --extra postgres; \
+    else \
+      uv sync --frozen --no-dev --no-editable; \
+    fi
+
 # ---- Runtime stage ----
 FROM python:3.12-slim
 
@@ -43,9 +53,6 @@ RUN groupadd --system --gid 1000 methodos \
 # Copy virtual environment from builder
 COPY --from=builder --chown=methodos:methodos /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
-
-# Copy source
-COPY --chown=methodos:methodos methodos /app/methodos
 
 WORKDIR /app
 USER methodos
