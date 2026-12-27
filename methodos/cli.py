@@ -107,7 +107,11 @@ class MethodosCli:
 
     @staticmethod
     def repository() -> Repository:
-        """Return the repository configured by the environment."""
+        """Return the repository configured by the environment.
+
+        Returns:
+            The repository from `StorageSettings.from_env().open()`.
+        """
         return StorageSettings.from_env().open()
 
     @classmethod

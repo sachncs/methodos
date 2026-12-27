@@ -298,7 +298,11 @@ class ApiKeyRoles:
         return cls(roles_by_key)
 
     def keys(self) -> frozenset[str]:
-        """Return the keys with an explicit role assignment."""
+        """Return the keys with an explicit role assignment.
+
+        Returns:
+            The assigned keys.
+        """
         return frozenset(self.roles_by_key)
 
     def validate_keys(self, configured_keys: Sequence[str]) -> None:

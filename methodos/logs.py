@@ -64,6 +64,9 @@ class LoggingConfigurator:
         Args:
             verbose: Force DEBUG regardless of the environment.
 
+        Returns:
+            The configurator; call `configure()` to apply it.
+
         Raises:
             ValueError: If either variable holds an unsupported value.
         """

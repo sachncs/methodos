@@ -399,6 +399,10 @@ class RequestHardeningMiddleware:
             receive: The server's `receive` callable.
             send: The server's `send` callable.
             request_id: Correlation id of the request.
+
+        Raises:
+            Exception: Whatever the application raised after its response
+                had started, when no error response can be sent any more.
         """
         scope = request.scope
         started_at = time.perf_counter()

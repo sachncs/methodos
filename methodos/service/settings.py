@@ -46,15 +46,38 @@ class EnvironmentReader:
         return cls(os.environ if environ is None else environ)
 
     def raw(self, name: str, default: str = "") -> str:
-        """Return the unmodified value of `name`, or `default` when unset."""
+        """Return the unmodified value of a variable.
+
+        Args:
+            name: Variable name.
+            default: Value used when the variable is unset.
+
+        Returns:
+            The value as set, or `default`.
+        """
         return self.environ.get(name, default)
 
     def text(self, name: str, default: str = "") -> str:
-        """Return the stripped value of `name`, or `default` when unset."""
+        """Return the value of a variable without surrounding whitespace.
+
+        Args:
+            name: Variable name.
+            default: Value used when the variable is unset.
+
+        Returns:
+            The stripped value, or `default` stripped.
+        """
         return self.environ.get(name, default).strip()
 
     def items(self, name: str) -> tuple[str, ...]:
-        """Return the non-empty stripped entries of a comma-separated variable."""
+        """Split a comma-separated variable.
+
+        Args:
+            name: Variable name.
+
+        Returns:
+            The non-empty stripped entries, in order; empty when unset.
+        """
         return tuple(item.strip() for item in self.raw(name).split(",") if item.strip())
 
     def integer(self, name: str, default: int, requirement: str) -> int:
@@ -272,6 +295,9 @@ class TokenBudgetSettings:
 
     def pricing(self) -> TokenPricing | None:
         """Return the configured pricing, if any.
+
+        Returns:
+            The pricing, or `None` when no pricing variable is set.
 
         Raises:
             ValueError: When only some pricing variables are set.
