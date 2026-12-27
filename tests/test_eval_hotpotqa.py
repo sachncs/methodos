@@ -57,6 +57,9 @@ class CannedLLM:
         self.calls += 1
         return self.response
 
+    async def close(self) -> None:
+        pass
+
 
 class TestNormalize:
     def test_lowercase_and_strip_whitespace(self) -> None:
@@ -239,6 +242,18 @@ class TestHotpotQAEvaluation(MethodosTestCase):
         assert result.predicted_answer == "Paris"
         assert (result.em, result.f1, result.with_pg) == (1.0, 1.0, False)
         assert llm.calls == 1
+
+    async def test_run_one_takes_answer_after_last_marker(self) -> None:
+        llm = CannedLLM("Thought: both films are American\nANSWER: yes")
+        result = await HotpotQAEvaluation.run_one(
+            question="Are both films American?",
+            task_id="1",
+            expected="yes",
+            agents=EvaluationAgents(llm=llm, search=EchoSearch()),
+            graph=None,
+        )
+        assert result.predicted_answer == "yes"
+        assert result.em == 1.0
 
     async def test_run_one_gives_up_after_max_steps(self) -> None:
         llm = CannedLLM("search France")

@@ -63,6 +63,9 @@ class FixtureLLM:
             return f"Answer: {self.gold[question]}"
         return f"Answer: {self.baseline.get(question, 'unknown')}"
 
+    async def close(self) -> None:
+        """Release nothing; the double owns no resources."""
+
 
 class EvalTestCase(MethodosTestCase):
     """Base class with fixtures shared by the harness tests."""

@@ -21,7 +21,7 @@ from eval.hotpotqa.records import (
     RunRecord,
 )
 from eval.hotpotqa.scoring import AnswerScorer, EvalResult
-from eval.hotpotqa.solver import EchoSearch, HotpotQASolver
+from eval.hotpotqa.solver import EchoSearch, HotpotQASolver, ReactReply
 from eval.hotpotqa.tasks import HotpotQADataset, HotpotQATask
 from methodos import __version__
 from methodos.adapter import AgentState, PGAdapter
@@ -167,8 +167,9 @@ class HotpotQAEvaluation:
                         context="",
                     )
                 )
-            if "ANSWER:" in action.upper():
-                predicted = action.split(":", 1)[1].strip() if ":" in action else action
+            reply = ReactReply.parse(action)
+            if reply.answer is not None:
+                predicted = reply.answer
                 break
             trajectory.append((action, ""))
         return EvalResult(

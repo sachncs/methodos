@@ -7,7 +7,10 @@ callback. methodos guidance is injected through `state.context`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import ClassVar
 
 import structlog
 
@@ -26,6 +29,38 @@ answer.
 
 Question: {query}
 """
+
+
+@dataclass(frozen=True, slots=True)
+class ReactReply:
+    """One solver reply, split into its final answer if it has one.
+
+    Attributes:
+        answer: Text after the last case-insensitive `Answer:` marker, or
+            `None` when the reply has no such marker.
+    """
+
+    answer: str | None
+
+    ANSWER_MARKER: ClassVar[re.Pattern[str]] = re.compile(r"answer:", re.IGNORECASE)
+
+    @classmethod
+    def parse(cls, text: str) -> ReactReply:
+        """Parse one solver reply.
+
+        Colons in the reasoning before the marker are ignored, because only
+        the text after the last marker is taken.
+
+        Args:
+            text: The raw solver reply.
+
+        Returns:
+            The parsed reply.
+        """
+        parts = cls.ANSWER_MARKER.split(text)
+        if len(parts) == 1:
+            return cls(answer=None)
+        return cls(answer=parts[-1].strip())
 
 
 class HotpotQASolver:
