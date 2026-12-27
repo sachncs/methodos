@@ -121,6 +121,9 @@ class RefinerScriptLLM(LLMClient):
     def refiner_calls(self) -> list[str]:
         return [call for call in self.calls if self.REFINER_MARKER in call]
 
+    async def close(self) -> None:
+        """Own nothing, so there is nothing to release."""
+
 
 class FailingSecondRefinerLLM(RefinerScriptLLM):
     """Refiner LLM that answers the first refiner prompt and raises on the next."""

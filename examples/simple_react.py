@@ -77,6 +77,10 @@ class LiveDemoLLM:
             budget_scope=budget_scope,
         )
 
+    async def close(self) -> None:
+        """Close the underlying LiteLLMClient."""
+        await self.client.close()
+
 
 class SimpleReactExample:
     """Steps a `PGAdapter` three times over a three-node graph with the live LLM."""

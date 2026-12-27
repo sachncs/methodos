@@ -70,6 +70,10 @@ class LLMClient(Protocol):
         """
         ...
 
+    async def close(self) -> None:
+        """Release any resources the client owns, such as pools and breakers."""
+        ...
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CompletionUsage:
@@ -489,6 +493,23 @@ class FailoverLLMClient:
         if not providers:
             raise ValueError("providers must contain at least one client")
         self.providers = tuple(providers)
+
+    async def close(self) -> None:
+        """Close every provider, even when an earlier one fails to close.
+
+        Raises:
+            ExceptionGroup: If any provider fails to close; each failure is
+                included.
+        """
+        failures: list[Exception] = []
+        for provider in self.providers:
+            try:
+                await provider.close()
+            except Exception as exc:
+                logger.exception("llm_provider_close_failed", provider_type=type(provider).__name__)
+                failures.append(exc)
+        if failures:
+            raise ExceptionGroup("failed to close LLM providers", failures)
 
     async def complete(
         self,

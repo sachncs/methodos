@@ -349,7 +349,7 @@ LLM client protocol, the litellm-backed client and ordered failover.
 |---|---|---|---|
 | `CompletionUsage` | dataclass | `(*, input_tokens: int \| None, output_tokens: int \| None)` | Token usage a provider reported for one completion. |
 | `FailoverLLMClient` | class | `(providers: Sequence[LLMClient])` | Ordered failover strategy over multiple :class:`LLMClient` providers. |
-| `LLMClient` | protocol | `complete()` | Contract any LLM backend must satisfy. |
+| `LLMClient` | protocol | `complete(), close()` | Contract any LLM backend must satisfy. |
 | `LLM_ATTEMPTS` | attribute | `= Counter('methodos_llm_attempts_total', 'LLM provider atte...` |  |
 | `LiteLLMClient` | class | `(*, model: str, api_key: str \| None = None, api_base: str \| None = None, timeout_seconds: float = 60.0, max_retries: int = 3, retry_backoff_seconds: float = 0.25, max_retry_backoff_seconds: float = 8.0, max_output_tokens: int = 2048, circuit_breaker: CircuitBreaker \| None = None, budget: TokenBudget \| None = None)` | Multi-provider LLM client backed by litellm. |
 

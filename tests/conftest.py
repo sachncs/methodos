@@ -77,6 +77,9 @@ class ScriptedLLM(LLMClient):
             return ""
         return self.responses.pop(0)
 
+    async def close(self) -> None:
+        """Release nothing; the double holds no resources."""
+
 
 class SequenceSolver:
     """Solver that returns a different action on each call.

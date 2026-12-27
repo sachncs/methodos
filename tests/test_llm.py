@@ -145,6 +145,7 @@ class StubClient:
         self.error = error
         self.calls = 0
         self.scope: str | None = None
+        self.closed = False
 
     async def complete(
         self,
@@ -163,13 +164,19 @@ class StubClient:
         assert self.result is not None
         return self.result
 
+    async def close(self) -> None:
+        self.closed = True
+
 
 class BrokenClient:
-    """Provider double that raises a programming error."""
+    """Provider double that raises a programming error, even when closed."""
 
     async def complete(self, **kwargs: Any) -> str:
         del kwargs
         raise ValueError("bug")
+
+    async def close(self) -> None:
+        raise ValueError("close bug")
 
 
 class RecordingBreaker:
@@ -558,6 +565,20 @@ class TestFailoverLLMClient:
             await client.complete(system="s", user="u")
         assert "primary unavailable" in "\n".join(excinfo.value.__notes__ or [])
         assert "backup unavailable" in "\n".join(excinfo.value.__notes__ or [])
+
+    async def test_close_closes_every_provider(self) -> None:
+        first = StubClient(result="a")
+        second = StubClient(result="b")
+        await FailoverLLMClient([first, second]).close()
+        assert first.closed
+        assert second.closed
+
+    async def test_close_reaches_later_providers_after_a_failure(self) -> None:
+        backup = StubClient(result="unused")
+        with pytest.raises(ExceptionGroup) as excinfo:
+            await FailoverLLMClient([BrokenClient(), backup]).close()
+        assert backup.closed
+        assert [str(error) for error in excinfo.value.exceptions] == ["close bug"]
 
     async def test_does_not_swallow_programming_errors(self) -> None:
         backup = StubClient(result="unused")
