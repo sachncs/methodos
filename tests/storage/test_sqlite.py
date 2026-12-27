@@ -54,6 +54,24 @@ class CrossProcessCasWorker:
 
 
 class TestSQLiteRepository:
+    async def test_new_rate_limit_bucket_expires_ended_windows(self, tmp_path: Path) -> None:
+        database = tmp_path / "rate-limit.db"
+        repository = SQLiteRepository(db_path=database)
+        await repository.consume_rate_limit("stale", 1)
+        await repository.consume_rate_limit("live", 1)
+        with sqlite3.connect(database) as connection:
+            connection.execute("UPDATE rate_limits SET window_started = 0 WHERE key = 'stale'")
+
+        await repository.consume_rate_limit("live", 5)
+        with sqlite3.connect(database) as connection:
+            keys = {row[0] for row in connection.execute("SELECT key FROM rate_limits")}
+        assert keys == {"stale", "live"}, "updating an existing bucket sweeps nothing"
+
+        await repository.consume_rate_limit("fresh", 1)
+        with sqlite3.connect(database) as connection:
+            keys = {row[0] for row in connection.execute("SELECT key FROM rate_limits")}
+        assert keys == {"live", "fresh"}
+
     async def test_rate_limit_is_shared_across_repository_instances(
         self,
         tmp_path: Path,

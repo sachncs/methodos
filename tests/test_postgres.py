@@ -295,6 +295,23 @@ class TestPostgresRepository:
         )
         assert count == 1
 
+    async def test_new_rate_limit_bucket_expires_ended_windows(
+        self, repo: PostgresRepository, admin: PostgresAdmin
+    ) -> None:
+        stale = f"{TEST_PREFIX}rate-{uuid4().hex}"
+        fresh = f"{TEST_PREFIX}rate-{uuid4().hex}"
+        await repo.consume_rate_limit(stale, 1)
+        await admin.execute(
+            "UPDATE methodos_rate_limits SET window_started = window_started - 61 WHERE key = $1",
+            stale,
+        )
+        await repo.consume_rate_limit(fresh, 1)
+        remaining = await admin.fetchval(
+            "SELECT count(*) FROM methodos_rate_limits WHERE key = ANY($1::text[])",
+            [stale, fresh],
+        )
+        assert remaining == 1
+
     async def test_rate_limit_is_atomic_under_concurrency(self, repo: PostgresRepository) -> None:
         key = f"{TEST_PREFIX}rate-{uuid4().hex}"
         results = await asyncio.gather(*(repo.consume_rate_limit(key, 3) for _ in range(10)))

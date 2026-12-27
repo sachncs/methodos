@@ -135,9 +135,11 @@ class SQLiteRepository:
         db_path: SQLite file path (shareable with `SqliteVecIndex`).
         vector_index: Semantic index for graph nodes.
         database: Connection factory and schema helper for `db_path`.
+        RATE_LIMIT_WINDOW_SECONDS: Length of one rate-limit window.
         tracer: Opens a span around every graph and backup operation.
     """
 
+    RATE_LIMIT_WINDOW_SECONDS: ClassVar[float] = 60.0
     tracer: ClassVar[StorageTracer] = StorageTracer("sqlite")
 
     def __init__(
@@ -205,6 +207,10 @@ class SQLiteRepository:
     def consume_rate_limit_sync(self, key: str, limit: int) -> tuple[bool, int]:
         """Count one request inside an immediate transaction.
 
+        Creating a bucket for a new key also deletes every bucket whose window
+        has ended, so the table stays bounded by the keys seen in the last
+        minute.
+
         Args:
             key: Rate-limit bucket.
             limit: Requests allowed per window.
@@ -221,10 +227,16 @@ class SQLiteRepository:
             if row is None:
                 window_started = now
                 request_count = 1
+                expired = conn.execute(
+                    "DELETE FROM rate_limits WHERE window_started <= ?",
+                    (now - self.RATE_LIMIT_WINDOW_SECONDS,),
+                ).rowcount
                 conn.execute(
                     "INSERT INTO rate_limits (key, window_started, request_count) VALUES (?, ?, ?)",
                     (key, window_started, request_count),
                 )
+                if expired:
+                    logger.debug("rate_limit_buckets_expired", backend="sqlite", count=expired)
             elif now - float(row["window_started"]) >= 60:
                 window_started = now
                 request_count = 1

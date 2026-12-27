@@ -91,9 +91,11 @@ class PostgresRepository:
     Attributes:
         postgres: Lazily opened pool that applies the schema on first use.
         dsn: asyncpg connection string, shared with Postgres token budgets.
+        RATE_LIMIT_WINDOW_SECONDS: Length of one rate-limit window.
         tracer: Opens a span around every graph operation.
     """
 
+    RATE_LIMIT_WINDOW_SECONDS: ClassVar[float] = 60.0
     tracer: ClassVar[StorageTracer] = StorageTracer("postgres")
 
     def __init__(self, *, dsn: str, min_size: int = 1, max_size: int = 10) -> None:
@@ -127,6 +129,10 @@ class PostgresRepository:
     async def consume_rate_limit(self, key: str, limit: int) -> tuple[bool, int]:
         """Atomically consume a request in a shared one-minute window.
 
+        Creating a bucket for a new key also deletes every other bucket whose
+        window has ended, so the table stays bounded by the keys seen in the
+        last minute.
+
         Args:
             key: Rate-limit bucket.
             limit: Requests allowed per window.
@@ -152,10 +158,19 @@ class PostgresRepository:
                         THEN $2 ELSE methodos_rate_limits.window_started END,
                     request_count = CASE WHEN $2 - methodos_rate_limits.window_started >= 60
                         THEN 1 ELSE methodos_rate_limits.request_count + 1 END
-                RETURNING window_started, request_count""",
+                RETURNING window_started, request_count, (xmax = 0) AS created""",
                 key,
                 now,
             )
+            if row["created"]:
+                status = await conn.execute(
+                    "DELETE FROM methodos_rate_limits WHERE window_started <= $1 AND key <> $2",
+                    now - self.RATE_LIMIT_WINDOW_SECONDS,
+                    key,
+                )
+                expired = int(status.rsplit(" ", 1)[-1])
+                if expired:
+                    logger.debug("rate_limit_buckets_expired", backend="postgres", count=expired)
         window_started = float(row["window_started"])
         request_count = int(row["request_count"])
         retry_after = max(1, math.ceil(window_started + 60 - now))
