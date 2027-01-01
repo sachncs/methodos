@@ -15,7 +15,7 @@
     "test:lighthouse": "lhci autorun"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource-variable/inter": "^6.0.1",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",
     "astro": "^7.3.8"
   },
