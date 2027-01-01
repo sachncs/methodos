@@ -17,7 +17,7 @@
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.0",
     "@fontsource-variable/jetbrains-mono": "^6.0.0",
-    "astro": "^7.3.8"
+    "astro": "^7.5.5"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
